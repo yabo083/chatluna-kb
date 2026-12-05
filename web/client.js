@@ -327,6 +327,8 @@ export function viewStatus(snapshot) {
     port: finite(data.port),
     baseUrl: typeof data.baseUrl === 'string' ? data.baseUrl : '',
     health: data.health ?? data.healthy,
+    ocr: data.ocr ?? (data.health !== null && typeof data.health === 'object' ? data.health.ocr : undefined),
+    version: typeof data.version === 'string' ? data.version.trim() : '',
     uptime: uptimeSecondsOf(data),
     restarts: finite(data.restarts),
     rss: finite(data.rssBytes) ?? finite(data.rss) ?? finite(data.memoryBytes),
@@ -372,6 +374,74 @@ function formatHealth(health) {
   if (typeof health === 'string') return health
   if (typeof health === 'object' && health.ok === true) return '正常'
   return '异常'
+}
+
+/**
+ * 日志纯前端过滤：关键字大小写无关、空格分词 AND；warningsOnly 只保留告警/错误行。
+ * @param {unknown} logs
+ * @param {{query?: string, warningsOnly?: boolean}} [options]
+ */
+export function filterLogs(logs, options = {}) {
+  const list = Array.isArray(logs) ? logs.filter((line) => typeof line === 'string') : []
+  const terms = (typeof options.query === 'string' ? options.query : '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((term) => term !== '')
+  const warningsOnly = options.warningsOnly === true
+  return list.filter((line) => {
+    if (warningsOnly && !/WARN|ERROR|FATAL|panic|fail/i.test(line)) return false
+    if (terms.length === 0) return true
+    const haystack = line.toLowerCase()
+    return terms.every((term) => haystack.includes(term))
+  })
+}
+
+/** 日志行着色：错误 > 告警 > 普通。 */
+export function logLineTone(line) {
+  const text = typeof line === 'string' ? line : ''
+  if (/ERROR|FATAL|panic|fail/i.test(text)) return 'error'
+  if (/WARN/i.test(text)) return 'warning'
+  return 'info'
+}
+
+/**
+ * 解析引擎 /health 的 OCR 体检字段；兼容顶层 ocr 与 health.ocr，缺失时返回 available=false。
+ * @param {unknown} status
+ */
+export function ocrSummary(status) {
+  const source = status !== null && typeof status === 'object' ? status : {}
+  const health = source.health !== null && typeof source.health === 'object' ? source.health : {}
+  const raw = source.ocr ?? health.ocr
+  const ocr = raw !== null && typeof raw === 'object' ? raw : {}
+  const hasOcr = ['ready', 'engine', 'tessdataDir', 'tesseractFound', 'pdftoppmFound'].some(
+    (key) => ocr[key] !== undefined
+  )
+  const hasTop = ['tesseractFound', 'pdftoppmFound', 'tessdataDir'].some((key) => source[key] !== undefined)
+  if (!hasOcr && !hasTop) {
+    return {
+      available: false,
+      ready: undefined,
+      label: '未知',
+      engine: '—',
+      tesseractFound: undefined,
+      pdftoppmFound: undefined,
+      tessdataDir: ''
+    }
+  }
+  const pick = (key) => (ocr[key] !== undefined ? ocr[key] : source[key])
+  const ready = pick('ready')
+  const engine = typeof ocr.engine === 'string' && ocr.engine.trim() !== '' ? ocr.engine.trim() : 'tesseract'
+  const dir = typeof pick('tessdataDir') === 'string' ? pick('tessdataDir').trim() : ''
+  return {
+    available: true,
+    ready: ready === true ? true : ready === false ? false : undefined,
+    label: ready === true ? '本地就绪' : ready === false ? '未就绪' : '未知',
+    engine,
+    tesseractFound: typeof pick('tesseractFound') === 'boolean' ? pick('tesseractFound') : undefined,
+    pdftoppmFound: typeof pick('pdftoppmFound') === 'boolean' ? pick('pdftoppmFound') : undefined,
+    tessdataDir: dir
+  }
 }
 
 function rulesOf(snapshot) {
@@ -1237,6 +1307,7 @@ export function modelCopyReport(models, options = {}) {
  * 纯渲染层：所有状态与请求都在 ModelCopyPanel 里，便于 SSR 桩测试直接喂模型。
  * @param {{
  *   open: boolean,
+ *   layout?: 'workbench'|'card',
  *   state: 'idle'|'loading'|'ready'|'error',
  *   models: Array<object>,
  *   error?: string,
@@ -1270,15 +1341,14 @@ export function modelCopyView(m = {}) {
   const selectedRoles = selected === null ? [] : importRolesFor(selected)
   const activeImportRole = selectedRoles.includes(m.importRole) ? m.importRole : selected?.type
   const result = m.result !== null && typeof m.result === 'object' ? m.result : null
-  const open = m.open === true
+  const workbench = m.layout === 'workbench'
+  // 工作台形态常驻展开，不再有折叠交互。
+  const open = workbench ? true : m.open === true
   const state = typeof m.state === 'string' ? m.state : 'idle'
   const loadLabel = state === 'loading' ? '加载中…' : state === 'ready' ? '刷新' : '加载模型列表'
-  return h(
-    Section,
-    { title: '模型配置' },
-    h(
-      Card,
-      { size: 'sm' },
+  const card = h(
+    Card,
+    { size: 'sm', className: workbench ? 'kb-model-workbench-card' : undefined },
       h(
         CardHeader,
         null,
@@ -1302,22 +1372,24 @@ export function modelCopyView(m = {}) {
                   loadLabel
                 )
               : null,
-            h(
-              Button,
-              {
-                variant: 'ghost',
-                size: 'sm',
-                onClick: typeof m.onToggle === 'function' ? m.onToggle : undefined
-              },
-              open ? '收起' : '展开'
-            )
+            workbench
+              ? null
+              : h(
+                  Button,
+                  {
+                    variant: 'ghost',
+                    size: 'sm',
+                    onClick: typeof m.onToggle === 'function' ? m.onToggle : undefined
+                  },
+                  open ? '收起' : '展开'
+                )
           )
         )
       ),
       open
         ? h(
             CardContent,
-            null,
+            { className: workbench ? 'kb-model-workbench-content' : undefined },
             h(
               'div',
               { className: 'kb-card-stack' },
@@ -1458,70 +1530,90 @@ export function modelCopyView(m = {}) {
                     )
                   )
                 : null,
-              m.copyError ? errorAlert(m.copyError, '复制失败') : null,
-              result !== null
-                ? h(
-                    Alert,
-                    { className: 'kb-alert-success' },
-                    h(UiIcon, { name: 'check' }),
-                    h(AlertTitle, null, '已复制到 WeKnora'),
-                    h(
-                      AlertDescription,
-                      null,
-                      `模型 id ${result.modelId ?? '—'}${result.dimension ? ` · 维度 ${result.dimension}` : ''}`
+              h(
+                'div',
+                {
+                  className: workbench
+                    ? 'kb-model-actionbar kb-model-actionbar-sticky'
+                    : 'kb-model-actionbar'
+                },
+                m.copyError ? errorAlert(m.copyError, '复制失败') : null,
+                result !== null
+                  ? h(
+                      Alert,
+                      { className: 'kb-alert-success' },
+                      h(UiIcon, { name: 'check' }),
+                      h(AlertTitle, null, '已复制到 WeKnora'),
+                      h(
+                        AlertDescription,
+                        null,
+                        `模型 id ${result.modelId ?? '—'}${result.dimension ? ` · 维度 ${result.dimension}` : ''}`
+                      )
                     )
-                  )
-                : null,
-              selected !== null
-                ? h(
-                    'div',
-                    { className: 'kb-model-footer' },
-                    selectedRoles.length > 1
-                      ? h(
-                          Select,
-                          {
-                            value: activeImportRole,
-                            disabled: m.importing === true,
-                            onValueChange: (next) =>
-                              typeof m.onImportRole === 'function' ? m.onImportRole(String(next)) : undefined
-                          },
-                          h(
-                            SelectTrigger,
-                            { id: 'kb-model-import-role', className: 'kb-rule-select', 'aria-label': '导入为' },
-                            h(SelectValue, null, activeImportRole === 'vlm' ? '仅作为视觉模型 (VLLM)' : '对话模型（含视觉）')
-                          ),
-                          h(
-                            SelectContent,
-                            null,
-                            selectedRoles.map((role) =>
+                  : null,
+                selected !== null
+                  ? h(
+                      'div',
+                      { className: 'kb-model-footer' },
+                      selectedRoles.length > 1
+                        ? h(
+                            Select,
+                            {
+                              value: activeImportRole,
+                              disabled: m.importing === true,
+                              onValueChange: (next) =>
+                                typeof m.onImportRole === 'function' ? m.onImportRole(String(next)) : undefined
+                            },
+                            h(
+                              SelectTrigger,
+                              { id: 'kb-model-import-role', className: 'kb-rule-select', 'aria-label': '导入为' },
                               h(
-                                SelectItem,
-                                { key: role, value: role },
-                                role === 'vlm' ? '仅作为视觉模型 (VLLM)' : '对话模型（含视觉）'
+                                SelectValue,
+                                null,
+                                activeImportRole === 'vlm' ? '仅作为视觉模型 (VLLM)' : '对话模型（含视觉）'
+                              )
+                            ),
+                            h(
+                              SelectContent,
+                              null,
+                              selectedRoles.map((role) =>
+                                h(
+                                  SelectItem,
+                                  { key: role, value: role },
+                                  role === 'vlm' ? '仅作为视觉模型 (VLLM)' : '对话模型（含视觉）'
+                                )
                               )
                             )
                           )
-                        )
-                      : null,
-                    h(
-                      Button,
-                      {
-                        size: 'sm',
-                        disabled: m.importing === true || typeof m.onCopy !== 'function',
-                        onClick: typeof m.onCopy === 'function' ? m.onCopy : undefined
-                      },
-                      m.importing === true ? '复制中…' : '复制到 WeKnora'
+                        : null,
+                      h(
+                        Button,
+                        {
+                          size: 'sm',
+                          disabled: m.importing === true || typeof m.onCopy !== 'function',
+                          onClick: typeof m.onCopy === 'function' ? m.onCopy : undefined
+                        },
+                        m.importing === true ? '复制中…' : '复制到 WeKnora'
+                      )
                     )
-                  )
-                : null
+                  : workbench
+                    ? h(
+                        'p',
+                        { className: 'kb-model-empty-hint' },
+                        '点击上方任意模型即可一键复制到知识库（不暴露 API Key）。'
+                      )
+                    : null
+              )
             )
           )
         : null
-    )
   )
+  return workbench
+    ? h('section', { className: 'kb-model-workbench' }, card)
+    : h(Section, { title: '模型配置' }, card)
 }
 
-function ModelCopyPanel() {
+function ModelCopyPanel({ layout = 'card', autoLoad = false } = {}) {
   const [open, setOpen] = useState(true)
   const [state, setState] = useState('idle')
   const [models, setModels] = useState([])
@@ -1534,6 +1626,7 @@ function ModelCopyPanel() {
   const [importing, setImporting] = useState(false)
   const [copyError, setCopyError] = useState('')
   const [result, setResult] = useState(null)
+  const autoLoadRef = useRef(false)
 
   const load = useCallback(async () => {
     setState('loading')
@@ -1552,6 +1645,13 @@ function ModelCopyPanel() {
       setState('error')
     }
   }, [])
+
+  // 工作台在宽屏首次出现或用户切到模型分段时懒加载一次；不阻塞日志首屏。
+  useEffect(() => {
+    if (!autoLoad || autoLoadRef.current || state !== 'idle') return
+    autoLoadRef.current = true
+    load()
+  }, [autoLoad, state, load])
 
   const copy = useCallback(async () => {
     const selected = models.find((item) => modelSelectionKey(item) === selectedKey)
@@ -1576,7 +1676,8 @@ function ModelCopyPanel() {
   }, [models, selectedKey, importRole])
 
   return modelCopyView({
-    open,
+    open: layout === 'workbench' ? true : open,
+    layout,
     state,
     models,
     error,
@@ -2735,6 +2836,13 @@ function RuleLevelSelect({ value, options, disabled, onChange }) {
   )
 }
 
+/** 候选匹配只看「名称 · ID」文本，大小写无关；空查询不过滤。 */
+export function pickerMatches(label, query) {
+  const needle = String(query ?? '').trim().toLowerCase()
+  if (needle === '') return true
+  return String(label ?? '').toLowerCase().includes(needle)
+}
+
 /**
  * 可搜索 + 可手输的候选选择器：Combobox 提供真实下拉列表，输入框本身负责手输兜底。
  * 目录为空时仍可输入任意 ID，留空表示不限；已选旧值不在目录中时照常回显。
@@ -2757,6 +2865,7 @@ function RulePicker({ id, value, options, placeholder, emptyLabel, disabled, onC
       value: items.includes(value) ? value : null,
       inputValue: value ?? '',
       disabled,
+      filter: (item, query) => pickerMatches(labels.get(String(item)) ?? String(item), query),
       onInputValueChange: (next) => onChange(typeof next === 'string' ? next : ''),
       onValueChange: (next) => onChange(next === null || next === undefined ? '' : String(next))
     },
@@ -3409,8 +3518,196 @@ function Kpi({ label, value, tone }) {
   )
 }
 
+function EngineSideCard({ title, children }) {
+  return h(
+    'section',
+    { className: 'kb-engine-side-card' },
+    h('h3', { className: 'kb-engine-side-title' }, title),
+    h('div', { className: 'kb-side-rows' }, children)
+  )
+}
+
+function EngineSideRow({ label, children }) {
+  return h(
+    'div',
+    { className: 'kb-side-row' },
+    h('span', { className: 'kb-side-label' }, label),
+    h('span', { className: 'kb-side-value' }, children)
+  )
+}
+
+function OcrDepBadge({ name, found }) {
+  const state = found === true ? 'ok' : found === false ? 'missing' : 'unknown'
+  return h(
+    'span',
+    { className: 'kb-ocr-dep', 'data-state': state },
+    `${name} ${found === true ? '✓' : found === false ? '✗' : '?'}`
+  )
+}
+
+function OcrHealthCard({ status }) {
+  const ocr = ocrSummary(status)
+  const tone = ocr.ready === true ? 'success' : ocr.ready === false ? 'danger' : 'muted'
+  return h(
+    EngineSideCard,
+    { title: '解析与 OCR 状态' },
+    h(
+      EngineSideRow,
+      { label: 'OCR 状态' },
+      h(
+        'span',
+        { className: 'kb-ocr-state', 'data-state': ocr.ready === true ? 'ok' : ocr.ready === false ? 'missing' : 'unknown' },
+        h(StatusDot, { tone }),
+        ocr.available ? ocr.label : '由引擎自动检测'
+      )
+    ),
+    ocr.available
+      ? [
+          h('div', { key: 'engine', className: 'kb-side-row' }, h('span', { className: 'kb-side-label' }, '解析引擎'), h('span', { className: 'kb-side-value' }, ocr.engine)),
+          h(
+            'div',
+            { key: 'deps', className: 'kb-side-row' },
+            h('span', { className: 'kb-side-label' }, '依赖检查'),
+            h(
+              'span',
+              { className: 'kb-side-value kb-ocr-deps' },
+              h(OcrDepBadge, { name: 'tesseract', found: ocr.tesseractFound }),
+              h(OcrDepBadge, { name: 'pdftoppm', found: ocr.pdftoppmFound })
+            )
+          ),
+          h(
+            'div',
+            { key: 'tessdata', className: 'kb-side-row' },
+            h('span', { className: 'kb-side-label' }, '词库目录'),
+            h(
+              'span',
+              { className: 'kb-side-value' },
+              ocr.tessdataDir !== ''
+                ? h(CodeValue, { value: ocr.tessdataDir, copy: '复制词库路径' })
+                : h('span', { className: 'kb-muted-text' }, '由引擎自动检测')
+            )
+          )
+        ]
+      : h('p', { className: 'kb-side-note' }, '当前引擎未返回 OCR 体检字段，解析能力由引擎自动检测。')
+  )
+}
+
+function LogConsole({
+  logs,
+  fallback,
+  query,
+  warningsOnly,
+  wrap,
+  logRef,
+  onQuery,
+  onWarningsOnly,
+  onWrap,
+  onJump
+}) {
+  const logLines = filterLogs(logs, { query, warningsOnly })
+  const logsText = logs.join('\n')
+  const filterValue = warningsOnly ? 'warn' : 'all'
+  return h(
+    'section',
+    { className: 'kb-engine-panel kb-engine-log-panel' },
+    h(
+      'div',
+      { className: 'kb-engine-panel-head' },
+      h(
+        'div',
+        { className: 'kb-engine-panel-title' },
+        h('span', null, '运行日志'),
+        h(Badge, { variant: 'outline', className: 'kb-count' }, String(logs.length))
+      ),
+      h(
+        'div',
+        { className: 'kb-engine-log-tools' },
+        h(
+          ToggleGroup,
+          {
+            value: [filterValue],
+            variant: 'outline',
+            size: 'sm',
+            spacing: 0,
+            'aria-label': '日志筛选',
+            onValueChange: (next) => {
+              const picked = next.find((value) => value !== filterValue)
+              if (picked === 'warn' || picked === 'all') onWarningsOnly(picked === 'warn')
+            }
+          },
+          h(ToggleGroupItem, { value: 'all' }, '全部'),
+          h(ToggleGroupItem, { value: 'warn' }, '仅警告与错误')
+        ),
+        h(SearchBox, {
+          className: 'kb-log-search',
+          value: query,
+          onChange: onQuery,
+          placeholder: '过滤日志关键字…',
+          clearLabel: '清除日志过滤'
+        }),
+        h(
+          Button,
+          {
+            variant: 'ghost',
+            size: 'sm',
+            'aria-pressed': wrap,
+            onClick: onWrap
+          },
+          h(UiIcon, { name: 'wrap-text' }),
+          '自动换行'
+        ),
+        h(
+          Button,
+          { variant: 'ghost', size: 'sm', onClick: onJump },
+          h(UiIcon, { name: 'arrow-down' }),
+          '跳至底部'
+        ),
+        h(CopyButton, { value: logsText, label: '复制日志' })
+      )
+    ),
+    logs.length > 0
+      ? h(
+          'div',
+          {
+            ref: logRef,
+            className: 'kb-log-console',
+            role: 'log',
+            'aria-label': '运行日志内容',
+            'data-wrap': wrap ? 'true' : 'false'
+          },
+          logLines.length === 0
+            ? h('p', { className: 'kb-log-empty' }, '没有匹配的日志行。')
+            : logLines.map((line, index) =>
+                h(
+                  'div',
+                  { key: `${index}-${line.length}`, className: 'kb-log-line', 'data-tone': logLineTone(line) },
+                  line
+                )
+              )
+        )
+      : h('div', { className: 'kb-log-console kb-log-console-empty' }, h('p', { className: 'kb-log-empty' }, fallback)),
+    h(
+      'div',
+      { className: 'kb-log-footer' },
+      h('span', null, `显示 ${logs.length > 0 ? logLines.length : 0} / ${logs.length} 行`),
+      logs.length > 0 ? h('span', { className: 'kb-log-footer-hint' }, 'WARN / ERROR 已着色') : null
+    )
+  )
+}
+
+const WIDE_WORKBENCH_QUERY = '(min-width: 1520px)'
+
+function matchesWideWorkbench() {
+  return typeof window !== 'undefined' && window.matchMedia?.(WIDE_WORKBENCH_QUERY)?.matches === true
+}
+
 export function EngineTab({ status, actions, retrying, onRetry }) {
   const [wrap, setWrap] = useState(true)
+  const [logQuery, setLogQuery] = useState('')
+  const [warningsOnly, setWarningsOnly] = useState(false)
+  const [pane, setPane] = useState(() => (matchesWideWorkbench() ? 'models' : 'logs'))
+  const [wideWorkbench, setWideWorkbench] = useState(() => matchesWideWorkbench())
+  const logRef = useRef(null)
   const busy = actions.pending !== ''
   const loading = status.live === 'loading'
   const broken =
@@ -3485,7 +3782,7 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
 
   const detailRows = [
     { label: '运行模式', value: modeLabel(status.mode) },
-    status.unit !== '' && {
+    typeof status.unit === 'string' && status.unit !== '' && {
       label: 'systemd Unit',
       value: h(CodeValue, { value: status.unit, copy: '复制 Unit 名称' })
     },
@@ -3496,102 +3793,134 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
       value: status.baseUrl !== '' ? h(CodeValue, { value: status.baseUrl, copy: '复制地址' }) : '—'
     },
     broken && { label: '状态通道', value: status.liveError || '不可用' }
-  ]
+  ].filter(Boolean)
 
-  const logs = status.logs
-  const logsText = logs.join('\n')
+  const logs = Array.isArray(status.logs) ? status.logs : []
   const logFallback =
     status.logLines !== undefined && status.logLines > 0
       ? `共 ${status.logLines} 行（status.logs 未提供，无法展示尾部）`
       : '暂无引擎输出日志'
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
+    const query = window.matchMedia(WIDE_WORKBENCH_QUERY)
+    const apply = () => setWideWorkbench(query.matches === true)
+    apply()
+    query.addEventListener?.('change', apply)
+    return () => query.removeEventListener?.('change', apply)
+  }, [])
+
+  const jumpToBottom = () => {
+    const node = logRef.current
+    if (!node) return
+    if (typeof node.scrollTo === 'function') node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+    else node.scrollTop = node.scrollHeight
+  }
+
   return h(
     'div',
-    { className: 'kb-page-stack' },
+    { className: 'kb-engine-workbench', 'data-pane': pane },
     h(
-      Card,
-      null,
+      'section',
+      { className: 'kb-engine-hero' },
       h(
-        CardHeader,
-        null,
+        'div',
+        { className: 'kb-engine-hero-bar' },
         h(
-          CardTitle,
-          null,
+          'div',
+          { className: 'kb-engine-identity' },
           h(
             'span',
-            { className: 'kb-title-with-dot' },
+            { className: 'kb-engine-state' },
             h(StatusDot, { tone: stateTone }),
-            stateLabel,
-            h(Badge, { variant: 'secondary' }, modeLabel(status.mode))
-          )
+            stateLabel
+          ),
+          h(Badge, { variant: 'secondary' }, modeLabel(status.mode)),
+          typeof status.version === 'string' && status.version !== ''
+            ? h(Badge, { variant: 'outline' }, status.version)
+            : null
         ),
-        h(CardAction, null, h('div', { className: 'kb-hero-actions' }, buttons))
+        h('div', { className: 'kb-hero-actions' }, buttons)
       ),
       h(
-        CardContent,
-        null,
-        h(
-          'div',
-          { className: 'kb-kpi-grid' },
-          h(Kpi, { label: '健康状态', value: health, tone: healthTone }),
-          h(Kpi, { label: '运行时长', value: formatUptime(status.uptime) }),
-          h(Kpi, { label: '内存占用 (RSS)', value: formatBytes(status.rss) }),
-          h(Kpi, {
-            label: '重启次数',
-            value: restarts ?? '—',
-            tone: restarts !== undefined && restarts > 0 ? 'warning' : undefined
-          })
-        ),
-        status.lastError !== ''
-          ? h(
-              Alert,
-              { variant: 'destructive', className: 'kb-hero-alert' },
-              h(UiIcon, { name: 'alert-circle' }),
-              h(AlertTitle, null, '最新错误'),
-              h(AlertDescription, null, h('span', { className: 'kb-error-text' }, status.lastError)),
-              h(AlertAction, null, h(CopyButton, { value: status.lastError, label: '复制错误信息' }))
-            )
-          : null
-      )
-    ),
-    h(
-      Section,
-      { title: '运行详情' },
-      h(Card, { size: 'sm' }, h(CardContent, null, h(Facts, { rows: detailRows })))
-    ),
-    h(ModelCopyPanel, null),
-    h(
-      Section,
-      {
-        title: '运行日志',
-        actions: h(
-          'div',
-          { className: 'kb-card-actions' },
-          logs.length > 0 ? h(CopyButton, { value: logsText, label: '复制日志' }) : null,
-          h(
-            Button,
-            {
-              variant: 'ghost',
-              size: 'sm',
-              'aria-pressed': wrap,
-              onClick: () => setWrap((value) => !value)
-            },
-            h(UiIcon, { name: 'wrap-text' }),
-            '自动换行'
+        'div',
+        { className: 'kb-engine-kpis' },
+        h(Kpi, { label: '健康状态', value: health, tone: healthTone }),
+        h(Kpi, { label: '运行时长', value: formatUptime(status.uptime) }),
+        h(Kpi, { label: '内存占用 (RSS)', value: formatBytes(status.rss) }),
+        h(Kpi, {
+          label: '重启次数',
+          value: restarts ?? '—',
+          tone: restarts !== undefined && restarts > 0 ? 'warning' : undefined
+        })
+      ),
+      typeof status.lastError === 'string' && status.lastError !== ''
+        ? h(
+            Alert,
+            { variant: 'destructive', className: 'kb-hero-alert' },
+            h(UiIcon, { name: 'alert-circle' }),
+            h(AlertTitle, null, '最新错误'),
+            h(AlertDescription, null, h('span', { className: 'kb-error-text' }, status.lastError)),
+            h(AlertAction, null, h(CopyButton, { value: status.lastError, label: '复制错误信息' }))
           )
-        )
-      },
+        : null
+    ),
+    h(
+      'aside',
+      { className: 'kb-engine-rail' },
       h(
-        Card,
-        { size: 'sm' },
-        h(
-          CardContent,
-          null,
-          logs.length > 0
-            ? h('pre', { className: 'kb-log', 'data-wrap': wrap ? 'true' : 'false' }, logsText)
-            : h('p', { className: 'kb-log-empty' }, logFallback)
+        EngineSideCard,
+        { title: '运行详情' },
+        detailRows.map((row) =>
+          h(EngineSideRow, { key: row.label, label: row.label }, row.value)
         )
+      ),
+      h(OcrHealthCard, { status })
+    ),
+    h(
+      'div',
+      { className: 'kb-engine-segmented' },
+      h(
+        ToggleGroup,
+        {
+          value: [pane],
+          variant: 'outline',
+          size: 'sm',
+          spacing: 0,
+          'aria-label': '引擎工作台面板',
+          onValueChange: (next) => {
+            const picked = next.find((value) => value !== pane)
+            if (picked === 'logs' || picked === 'models') setPane(picked)
+          }
+        },
+        h(
+          ToggleGroupItem,
+          { value: 'logs' },
+          '运行日志',
+          h(Badge, { variant: 'secondary', className: 'kb-count' }, String(logs.length))
+        ),
+        h(ToggleGroupItem, { value: 'models' }, '从 ChatLuna 复制模型')
       )
+    ),
+    h(LogConsole, {
+      logs,
+      fallback: logFallback,
+      query: logQuery,
+      warningsOnly,
+      wrap,
+      logRef,
+      onQuery: setLogQuery,
+      onWarningsOnly: setWarningsOnly,
+      onWrap: () => setWrap((value) => !value),
+      onJump: jumpToBottom
+    }),
+    h(
+      'div',
+      { className: 'kb-engine-model-panel' },
+      h(ModelCopyPanel, {
+        layout: 'workbench',
+        autoLoad: pane === 'models' || wideWorkbench
+      })
     )
   )
 }
