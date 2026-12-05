@@ -1240,6 +1240,14 @@ const providerGroupOf = (item) => {
   return id === '' ? '—' : id
 }
 
+/** 分组展示名：去掉 chatluna 内部前缀与 8+ 位实例后缀；原值仍用于 key/title。 */
+export function modelProviderLabel(value) {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  if (raw === '') return '—'
+  const stripped = raw.replace(/^chatluna-provider-/i, '').replace(/-[a-z0-9]{8,}$/i, '')
+  return stripped === '' ? raw : stripped
+}
+
 /**
  * 模型复制列表的搜索/类型筛选/厂商分组（纯函数，SSR 与单测共用）。
  * - 类型计数与 chips 基于完整目录，只展示有模型的类型；
@@ -1292,7 +1300,7 @@ export function modelCopyReport(models, options = {}) {
     const visible = items.slice(0, limit)
     groups.push({
       key,
-      label: key,
+      label: modelProviderLabel(key),
       items: visible,
       total: items.length,
       hidden: items.length - visible.length,
@@ -1342,13 +1350,312 @@ export function modelCopyView(m = {}) {
   const activeImportRole = selectedRoles.includes(m.importRole) ? m.importRole : selected?.type
   const result = m.result !== null && typeof m.result === 'object' ? m.result : null
   const workbench = m.layout === 'workbench'
-  // 工作台形态常驻展开，不再有折叠交互。
   const open = workbench ? true : m.open === true
   const state = typeof m.state === 'string' ? m.state : 'idle'
-  const loadLabel = state === 'loading' ? '加载中…' : state === 'ready' ? '刷新' : '加载模型列表'
-  const card = h(
-    Card,
-    { size: 'sm', className: workbench ? 'kb-model-workbench-card' : undefined },
+  const loadLabel = state === 'loading' ? '刷新中…' : '刷新'
+  const fullLabel = (item) =>
+    `${item.providerLabel || item.providerId || '—'} · ${item.modelId || '—'}`
+  const roleLabel = (role) => (role === 'vlm' ? '仅作为视觉模型' : '对话模型（含视觉）')
+
+  const roleSelect = (withId) =>
+    h(
+      Select,
+      {
+        value: activeImportRole,
+        disabled: m.importing === true,
+        onValueChange: (next) =>
+          typeof m.onImportRole === 'function' ? m.onImportRole(String(next)) : undefined
+      },
+      h(
+        SelectTrigger,
+        { id: withId ? 'kb-model-import-role' : undefined, className: 'kb-rule-select', 'aria-label': '导入为' },
+        h(SelectValue, null, roleLabel(activeImportRole))
+      ),
+      h(
+        SelectContent,
+        null,
+        selectedRoles.map((role) =>
+          h(SelectItem, { key: role, value: role }, roleLabel(role))
+        )
+      )
+    )
+
+  const importButton = () =>
+    h(
+      Button,
+      {
+        size: 'sm',
+        disabled: selected === null || m.importing === true || typeof m.onCopy !== 'function',
+        onClick: selected !== null && typeof m.onCopy === 'function' ? m.onCopy : undefined
+      },
+      m.importing === true ? '复制中…' : '复制到知识库'
+    )
+
+  const resultAlert = () => {
+    if (!m.copyError && result === null) return null
+    return h(
+      'div',
+      { className: 'kb-model-result' },
+      m.copyError ? errorAlert(m.copyError, '复制失败') : null,
+      result !== null
+        ? h(
+            Alert,
+            { className: 'kb-alert-success' },
+            h(UiIcon, { name: 'check' }),
+            h(AlertTitle, null, '已复制到知识库'),
+            h(
+              AlertDescription,
+              null,
+              `模型 id ${result.modelId ?? '—'}${result.dimension ? ` · 维度 ${result.dimension}` : ''}`
+            )
+          )
+        : null
+    )
+  }
+
+  if (workbench) {
+    const workbenchItem = (item) => {
+      const key = modelSelectionKey(item)
+      const active = key === selectedKey
+      return h(
+        'button',
+        {
+          type: 'button',
+          key,
+          className: 'kb-model-item',
+          title: fullLabel(item),
+          'aria-pressed': active,
+          onClick: typeof m.onSelect === 'function' ? () => m.onSelect(key) : undefined
+        },
+        h(
+          'span',
+          { className: 'kb-model-main' },
+          h(
+            'span',
+            { className: 'kb-model-title' },
+            h('span', { className: 'kb-model-model-id' }, item.modelId || '—'),
+            h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, modelRoleLabel(item.type)),
+            item.supportsVision === true ? h(Badge, { variant: 'secondary' }, '支持视觉') : null,
+            item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null
+          ),
+          h(
+            'span',
+            { className: 'kb-model-url', title: item.baseUrl || '' },
+            shortenUrl(item.baseUrl)
+          ),
+          item.protocolHint
+            ? h(
+                'span',
+                { className: 'kb-muted-text' },
+                '该路由使用非 OpenAI 原生协议，复制后可能需要在知识库设置中调整接口类型。'
+              )
+            : null
+        ),
+        active
+          ? h('span', { className: 'kb-model-check', 'aria-hidden': true }, h(UiIcon, { name: 'check' }))
+          : null
+      )
+    }
+
+    let body
+    if (state === 'loading') {
+      body = h(
+        'div',
+        { className: 'kb-model-scroll' },
+        h(Skeleton, { className: 'kb-skeleton-row' }),
+        h(Skeleton, { className: 'kb-skeleton-row' })
+      )
+    } else if (state === 'error' && typeof m.error === 'string' && m.error !== '') {
+      body = h('div', { className: 'kb-model-scroll' }, errorAlert(m.error, '读取模型列表失败'))
+    } else if (state === 'idle') {
+      body = h('div', { className: 'kb-model-scroll' }, h('p', { className: 'kb-muted-text' }, '点击刷新加载模型列表。'))
+    } else if (models.length === 0) {
+      body = h(
+        'div',
+        { className: 'kb-model-scroll' },
+        h('p', { className: 'kb-muted-text' }, 'ChatLuna 暂无可用于复制的知识库模型。')
+      )
+    } else if (report.groups.length === 0) {
+      body = h(
+        'div',
+        { className: 'kb-model-scroll' },
+        h('p', { className: 'kb-muted-text' }, '没有匹配的模型；调整搜索关键词或类型筛选。')
+      )
+    } else {
+      body = h(
+        'div',
+        { className: 'kb-model-scroll' },
+        report.groups.map((group) =>
+          h(
+            'div',
+            { key: group.key, className: 'kb-model-group' },
+            h(
+              'div',
+              { className: 'kb-model-group-head' },
+              h('p', { className: 'kb-model-group-title' }, group.label),
+              h(Badge, { variant: 'outline' }, String(group.total))
+            ),
+            h('div', { className: 'kb-model-list' }, group.items.map(workbenchItem)),
+            group.hidden > 0
+              ? h(
+                  Button,
+                  {
+                    variant: 'ghost',
+                    size: 'sm',
+                    className: 'kb-model-more',
+                    onClick: () =>
+                      typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
+                  },
+                  `显示更多 ${group.hidden}`
+                )
+              : null,
+            group.expanded && group.total > MODEL_GROUP_LIMIT
+              ? h(
+                  Button,
+                  {
+                    variant: 'ghost',
+                    size: 'sm',
+                    className: 'kb-model-more',
+                    onClick: () =>
+                      typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
+                  },
+                  '收起'
+                )
+              : null
+          )
+        )
+      )
+    }
+
+    return h(
+      'div',
+      { className: 'kb-model-workbench' },
+      h(
+        'div',
+        { className: 'kb-model-workbench-header' },
+        h(DialogTitle, { className: 'kb-model-workbench-title' }, '从 ChatLuna 复制模型'),
+        h(
+          DialogDescription,
+          { className: 'kb-model-workbench-subtitle' },
+          '选择已配置的模型复制到知识库；仅同步元数据，不会暴露 API Key。'
+        )
+      ),
+      h(
+        'div',
+        { className: 'kb-model-toolbar' },
+        h(SearchBox, {
+          value: query,
+          onChange: (value) => (typeof m.onQueryChange === 'function' ? m.onQueryChange(value) : undefined),
+          placeholder: '搜索厂商、模型或地址…',
+          clearLabel: '清除搜索'
+        }),
+        h(FilterChips, {
+          options: report.typeOptions,
+          value: report.activeType,
+          onChange: (value) => (typeof m.onTypeChange === 'function' ? m.onTypeChange(value) : undefined),
+          label: '按模型类型筛选'
+        }),
+        h(
+          Button,
+          {
+            variant: 'outline',
+            size: 'sm',
+            disabled: state === 'loading' || typeof m.onLoad !== 'function',
+            onClick: typeof m.onLoad === 'function' ? m.onLoad : undefined
+          },
+          loadLabel
+        )
+      ),
+      body,
+      resultAlert(),
+      h(
+        DialogFooter,
+        { className: 'kb-model-dialog-footer' },
+        h(
+          'div',
+          { className: 'kb-model-selection' },
+          selected === null
+            ? h('span', { className: 'kb-model-selection-empty' }, '请选择一个要复制的模型')
+            : h(
+                'span',
+                { className: 'kb-model-selection-text' },
+                '已选：',
+                h('strong', { className: 'kb-model-selection-name' }, selected.modelId || '—'),
+                h(
+                  'span',
+                  { className: 'kb-model-selection-provider' },
+                  ` · ${selected.providerLabel || selected.providerId || '—'}`
+                )
+              ),
+          selected !== null && selectedRoles.length > 1
+            ? h('div', { className: 'kb-model-role' }, roleSelect(true))
+            : null
+        ),
+        h(
+          'div',
+          { className: 'kb-model-footer-actions' },
+          h(
+            Button,
+            {
+              variant: 'outline',
+              size: 'sm',
+              onClick: typeof m.onClose === 'function' ? m.onClose : undefined
+            },
+            '取消'
+          ),
+          importButton()
+        )
+      )
+    )
+  }
+
+  const cardItem = (item) => {
+    const key = modelSelectionKey(item)
+    const active = key === selectedKey
+    return h(
+      'li',
+      { key },
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'kb-model-item',
+          'aria-pressed': active,
+          onClick: typeof m.onSelect === 'function' ? () => m.onSelect(key) : undefined
+        },
+        h(
+          'span',
+          { className: 'kb-model-main' },
+          h(
+            'span',
+            { className: 'kb-model-title' },
+            fullLabel(item),
+            h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, modelRoleLabel(item.type)),
+            item.supportsVision === true ? h(Badge, { variant: 'secondary' }, '支持视觉') : null,
+            item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null
+          ),
+          h('span', { className: 'kb-model-url', title: item.baseUrl || '' }, shortenUrl(item.baseUrl)),
+          item.protocolHint
+            ? h(
+                'span',
+                { className: 'kb-muted-text' },
+                '该路由使用非 OpenAI 原生协议，复制后可能需要在知识库设置中调整接口类型。'
+              )
+            : null
+        ),
+        active
+          ? h('span', { className: 'kb-model-check', 'aria-hidden': true }, h(UiIcon, { name: 'check' }))
+          : null
+      )
+    )
+  }
+
+  return h(
+    Section,
+    { title: '模型配置' },
+    h(
+      Card,
+      { size: 'sm' },
       h(
         CardHeader,
         null,
@@ -1359,7 +1666,19 @@ export function modelCopyView(m = {}) {
           null,
           h(
             'div',
-            { className: 'kb-card-actions' },
+            { className: 'kb-model-top-actions' },
+            open && selected !== null
+              ? h(
+                  'span',
+                  {
+                    className: 'kb-model-selected',
+                    title: fullLabel(selected)
+                  },
+                  `已选：${selected.modelId || '—'} · ${selected.providerLabel || selected.providerId || '—'}`
+                )
+              : null,
+            open && selectedRoles.length > 1 ? roleSelect(true) : null,
+            open ? importButton() : null,
             open
               ? h(
                   Button,
@@ -1372,27 +1691,27 @@ export function modelCopyView(m = {}) {
                   loadLabel
                 )
               : null,
-            workbench
-              ? null
-              : h(
-                  Button,
-                  {
-                    variant: 'ghost',
-                    size: 'sm',
-                    onClick: typeof m.onToggle === 'function' ? m.onToggle : undefined
-                  },
-                  open ? '收起' : '展开'
-                )
+            h(
+              Button,
+              {
+                variant: 'ghost',
+                size: 'sm',
+                'aria-expanded': open,
+                onClick: typeof m.onToggle === 'function' ? m.onToggle : undefined
+              },
+              open ? '收起' : '展开'
+            )
           )
         )
       ),
       open
         ? h(
             CardContent,
-            { className: workbench ? 'kb-model-workbench-content' : undefined },
+            null,
             h(
               'div',
               { className: 'kb-card-stack' },
+              resultAlert(),
               state === 'loading' ? h(Skeleton, { className: 'kb-skeleton-row' }) : null,
               state === 'loading' ? h(Skeleton, { className: 'kb-skeleton-row' }) : null,
               state === 'error' && typeof m.error === 'string' && m.error !== ''
@@ -1412,7 +1731,7 @@ export function modelCopyView(m = {}) {
                       value: query,
                       onChange: (value) =>
                         typeof m.onQueryChange === 'function' ? m.onQueryChange(value) : undefined,
-                      placeholder: '搜索厂商、模型或 baseUrl…',
+                      placeholder: '搜索厂商、模型或地址…',
                       clearLabel: '清除搜索'
                     }),
                     h(FilterChips, {
@@ -1441,61 +1760,7 @@ export function modelCopyView(m = {}) {
                           h('p', { className: 'kb-model-group-title' }, group.label),
                           h(Badge, { variant: 'outline' }, String(group.total))
                         ),
-                        h(
-                          'ul',
-                          { className: 'kb-model-list' },
-                          group.items.map((item) => {
-                            const key = modelSelectionKey(item)
-                            const active = key === selectedKey
-                            const role = modelRoleLabel(item.type)
-                            return h(
-                              'li',
-                              { key },
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'kb-model-item',
-                                  'aria-pressed': active,
-                                  onClick: typeof m.onSelect === 'function' ? () => m.onSelect(key) : undefined
-                                },
-                                h(
-                                  'span',
-                                  { className: 'kb-model-main' },
-                                  h(
-                                    'span',
-                                    { className: 'kb-model-title' },
-                                    `${item.providerLabel || item.providerId || '—'} · ${item.modelId || '—'}`,
-                                    h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, role),
-                                    item.supportsVision === true
-                                      ? h(Badge, { variant: 'secondary' }, '支持视觉')
-                                      : null,
-                                    item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null
-                                  ),
-                                  h(
-                                    'span',
-                                    { className: 'kb-model-url', title: item.baseUrl || '' },
-                                    shortenUrl(item.baseUrl)
-                                  ),
-                                  item.protocolHint
-                                    ? h(
-                                        'span',
-                                        { className: 'kb-muted-text' },
-                                        '该路由使用非 OpenAI 原生协议，复制后可能需要在 WeKnora 中调整接口类型。'
-                                      )
-                                    : null
-                                ),
-                                active
-                                  ? h(
-                                      'span',
-                                      { className: 'kb-model-check', 'aria-hidden': true },
-                                      h(UiIcon, { name: 'check' })
-                                    )
-                                  : null
-                              )
-                            )
-                          })
-                        ),
+                        h('ul', { className: 'kb-model-list' }, group.items.map(cardItem)),
                         group.hidden > 0
                           ? h(
                               Button,
@@ -1504,9 +1769,7 @@ export function modelCopyView(m = {}) {
                                 size: 'sm',
                                 className: 'kb-model-more',
                                 onClick: () =>
-                                  typeof m.onToggleGroup === 'function'
-                                    ? m.onToggleGroup(group.key)
-                                    : undefined
+                                  typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
                               },
                               `显示更多 ${group.hidden}`
                             )
@@ -1519,9 +1782,7 @@ export function modelCopyView(m = {}) {
                                 size: 'sm',
                                 className: 'kb-model-more',
                                 onClick: () =>
-                                  typeof m.onToggleGroup === 'function'
-                                    ? m.onToggleGroup(group.key)
-                                    : undefined
+                                  typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
                               },
                               '收起'
                             )
@@ -1529,91 +1790,15 @@ export function modelCopyView(m = {}) {
                       )
                     )
                   )
-                : null,
-              h(
-                'div',
-                {
-                  className: workbench
-                    ? 'kb-model-actionbar kb-model-actionbar-sticky'
-                    : 'kb-model-actionbar'
-                },
-                m.copyError ? errorAlert(m.copyError, '复制失败') : null,
-                result !== null
-                  ? h(
-                      Alert,
-                      { className: 'kb-alert-success' },
-                      h(UiIcon, { name: 'check' }),
-                      h(AlertTitle, null, '已复制到 WeKnora'),
-                      h(
-                        AlertDescription,
-                        null,
-                        `模型 id ${result.modelId ?? '—'}${result.dimension ? ` · 维度 ${result.dimension}` : ''}`
-                      )
-                    )
-                  : null,
-                selected !== null
-                  ? h(
-                      'div',
-                      { className: 'kb-model-footer' },
-                      selectedRoles.length > 1
-                        ? h(
-                            Select,
-                            {
-                              value: activeImportRole,
-                              disabled: m.importing === true,
-                              onValueChange: (next) =>
-                                typeof m.onImportRole === 'function' ? m.onImportRole(String(next)) : undefined
-                            },
-                            h(
-                              SelectTrigger,
-                              { id: 'kb-model-import-role', className: 'kb-rule-select', 'aria-label': '导入为' },
-                              h(
-                                SelectValue,
-                                null,
-                                activeImportRole === 'vlm' ? '仅作为视觉模型 (VLLM)' : '对话模型（含视觉）'
-                              )
-                            ),
-                            h(
-                              SelectContent,
-                              null,
-                              selectedRoles.map((role) =>
-                                h(
-                                  SelectItem,
-                                  { key: role, value: role },
-                                  role === 'vlm' ? '仅作为视觉模型 (VLLM)' : '对话模型（含视觉）'
-                                )
-                              )
-                            )
-                          )
-                        : null,
-                      h(
-                        Button,
-                        {
-                          size: 'sm',
-                          disabled: m.importing === true || typeof m.onCopy !== 'function',
-                          onClick: typeof m.onCopy === 'function' ? m.onCopy : undefined
-                        },
-                        m.importing === true ? '复制中…' : '复制到 WeKnora'
-                      )
-                    )
-                  : workbench
-                    ? h(
-                        'p',
-                        { className: 'kb-model-empty-hint' },
-                        '点击上方任意模型即可一键复制到知识库（不暴露 API Key）。'
-                      )
-                    : null
-              )
+                : null
             )
           )
         : null
+    )
   )
-  return workbench
-    ? h('section', { className: 'kb-model-workbench' }, card)
-    : h(Section, { title: '模型配置' }, card)
 }
 
-function ModelCopyPanel({ layout = 'card', autoLoad = false } = {}) {
+function ModelCopyPanel({ layout = 'card', autoLoad = false, onClose } = {}) {
   const [open, setOpen] = useState(true)
   const [state, setState] = useState('idle')
   const [models, setModels] = useState([])
@@ -1648,10 +1833,10 @@ function ModelCopyPanel({ layout = 'card', autoLoad = false } = {}) {
 
   // 工作台在宽屏首次出现或用户切到模型分段时懒加载一次；不阻塞日志首屏。
   useEffect(() => {
-    if (!autoLoad || autoLoadRef.current || state !== 'idle') return
+    if (!autoLoad || !open || autoLoadRef.current || state !== 'idle') return
     autoLoadRef.current = true
     load()
-  }, [autoLoad, state, load])
+  }, [autoLoad, open, state, load])
 
   const copy = useCallback(async () => {
     const selected = models.find((item) => modelSelectionKey(item) === selectedKey)
@@ -1676,7 +1861,7 @@ function ModelCopyPanel({ layout = 'card', autoLoad = false } = {}) {
   }, [models, selectedKey, importRole])
 
   return modelCopyView({
-    open: layout === 'workbench' ? true : open,
+    open,
     layout,
     state,
     models,
@@ -1689,6 +1874,7 @@ function ModelCopyPanel({ layout = 'card', autoLoad = false } = {}) {
     importing,
     copyError,
     result,
+    onClose,
     onToggle: () => setOpen((value) => !value),
     onLoad: load,
     onSelect: (key) => {
@@ -3695,18 +3881,39 @@ function LogConsole({
   )
 }
 
-const WIDE_WORKBENCH_QUERY = '(min-width: 1520px)'
+/** 左栏档案卡暂不进入 UI；组件保留，便于以后恢复。 */
+const SHOW_ENGINE_RAIL = false
 
-function matchesWideWorkbench() {
-  return typeof window !== 'undefined' && window.matchMedia?.(WIDE_WORKBENCH_QUERY)?.matches === true
+/** 低频模型复制：Dialog 覆盖层，关闭后日志 DOM/滚动位置完全不变。 */
+export function ModelCopyDialog({ open = false, onOpenChange, children }) {
+  const close = () => {
+    if (typeof onOpenChange === 'function') onOpenChange(false)
+  }
+  return h(
+    Dialog,
+    {
+      open: open === true,
+      onOpenChange: (next) => {
+        if (next !== true) close()
+      }
+    },
+    h(
+      DialogContent,
+      { className: 'flex flex-col kb-model-copy-dialog' },
+      children !== undefined
+        ? children
+        : open === true
+          ? h(ModelCopyPanel, { layout: 'workbench', autoLoad: true, onClose: close })
+          : null
+    )
+  )
 }
 
 export function EngineTab({ status, actions, retrying, onRetry }) {
   const [wrap, setWrap] = useState(true)
   const [logQuery, setLogQuery] = useState('')
   const [warningsOnly, setWarningsOnly] = useState(false)
-  const [pane, setPane] = useState(() => (matchesWideWorkbench() ? 'models' : 'logs'))
-  const [wideWorkbench, setWideWorkbench] = useState(() => matchesWideWorkbench())
+  const [modelOpen, setModelOpen] = useState(false)
   const logRef = useRef(null)
   const busy = actions.pending !== ''
   const loading = status.live === 'loading'
@@ -3801,15 +4008,6 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
       ? `共 ${status.logLines} 行（status.logs 未提供，无法展示尾部）`
       : '暂无引擎输出日志'
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
-    const query = window.matchMedia(WIDE_WORKBENCH_QUERY)
-    const apply = () => setWideWorkbench(query.matches === true)
-    apply()
-    query.addEventListener?.('change', apply)
-    return () => query.removeEventListener?.('change', apply)
-  }, [])
-
   const jumpToBottom = () => {
     const node = logRef.current
     if (!node) return
@@ -3819,7 +4017,7 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
 
   return h(
     'div',
-    { className: 'kb-engine-workbench', 'data-pane': pane },
+    { className: 'kb-engine-workbench' },
     h(
       'section',
       { className: 'kb-engine-hero' },
@@ -3840,7 +4038,17 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
             ? h(Badge, { variant: 'outline' }, status.version)
             : null
         ),
-        h('div', { className: 'kb-hero-actions' }, buttons)
+        h(
+          'div',
+          { className: 'kb-hero-actions' },
+          buttons,
+          h(
+            Button,
+            { variant: 'ghost', size: 'sm', onClick: () => setModelOpen(true) },
+            h(UiIcon, { name: 'copy' }),
+            '复制模型'
+          )
+        )
       ),
       h(
         'div',
@@ -3865,43 +4073,20 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
           )
         : null
     ),
-    h(
-      'aside',
-      { className: 'kb-engine-rail' },
-      h(
-        EngineSideCard,
-        { title: '运行详情' },
-        detailRows.map((row) =>
-          h(EngineSideRow, { key: row.label, label: row.label }, row.value)
+    SHOW_ENGINE_RAIL
+      ? h(
+          'aside',
+          { className: 'kb-engine-rail' },
+          h(
+            EngineSideCard,
+            { title: '运行详情' },
+            detailRows.map((row) =>
+              h(EngineSideRow, { key: row.label, label: row.label }, row.value)
+            )
+          ),
+          h(OcrHealthCard, { status })
         )
-      ),
-      h(OcrHealthCard, { status })
-    ),
-    h(
-      'div',
-      { className: 'kb-engine-segmented' },
-      h(
-        ToggleGroup,
-        {
-          value: [pane],
-          variant: 'outline',
-          size: 'sm',
-          spacing: 0,
-          'aria-label': '引擎工作台面板',
-          onValueChange: (next) => {
-            const picked = next.find((value) => value !== pane)
-            if (picked === 'logs' || picked === 'models') setPane(picked)
-          }
-        },
-        h(
-          ToggleGroupItem,
-          { value: 'logs' },
-          '运行日志',
-          h(Badge, { variant: 'secondary', className: 'kb-count' }, String(logs.length))
-        ),
-        h(ToggleGroupItem, { value: 'models' }, '从 ChatLuna 复制模型')
-      )
-    ),
+      : null,
     h(LogConsole, {
       logs,
       fallback: logFallback,
@@ -3914,14 +4099,10 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
       onWrap: () => setWrap((value) => !value),
       onJump: jumpToBottom
     }),
-    h(
-      'div',
-      { className: 'kb-engine-model-panel' },
-      h(ModelCopyPanel, {
-        layout: 'workbench',
-        autoLoad: pane === 'models' || wideWorkbench
-      })
-    )
+    h(ModelCopyDialog, {
+      open: modelOpen,
+      onOpenChange: (next) => setModelOpen(next === true)
+    })
   )
 }
 

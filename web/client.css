@@ -829,12 +829,6 @@
   font-size: 0.75rem;
 }
 
-.kb-engine-segmented {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
 .kb-engine-panel {
   display: flex;
   min-width: 0;
@@ -846,17 +840,9 @@
   background: var(--card);
 }
 
-.kb-engine-log-panel,
-.kb-engine-model-panel {
+.kb-engine-log-panel {
   height: clamp(28rem, calc(100dvh - 17rem), 48rem);
   min-height: 24rem;
-}
-
-.kb-engine-model-panel {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  overflow: hidden;
 }
 
 .kb-engine-panel-head {
@@ -891,9 +877,11 @@
 }
 
 .kb-log-console {
+  min-width: 0;
   min-height: 0;
   flex: 1;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   background: color-mix(in srgb, var(--muted) 45%, var(--card));
   padding: 0.5rem 0.75rem;
@@ -944,156 +932,184 @@
   color: var(--muted-foreground);
 }
 
-/* 模型工作台在引擎面板内填满高度，滚动只发生在列表内部。 */
-.kb-engine-model-panel > .kb-model-workbench {
+/* ---- 模型复制 Dialog --------------------------------------------------- */
+div.kb-model-copy-dialog {
+  display: flex;
+  width: min(56rem, calc(100vw - 2rem));
+  max-width: 56rem;
+  height: min(82dvh, 46rem);
+  max-height: calc(100dvh - 2rem);
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+div.kb-model-copy-dialog > .kb-model-workbench {
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.75rem;
 }
 
-.kb-model-workbench-card {
-  min-height: 0;
-  flex: 1;
+.kb-model-workbench-header {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 1.25rem 3rem 0.875rem 1.25rem;
 }
 
-.kb-model-workbench-content {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
+.kb-model-workbench-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
-.kb-model-workbench-content > .kb-card-stack {
-  display: flex;
-  min-height: 0;
-  flex: 1;
-  flex-direction: column;
+.kb-model-workbench-subtitle {
+  margin: 0.25rem 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
 }
 
 .kb-model-workbench .kb-model-toolbar {
   flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 0.75rem 1.25rem;
 }
 
 .kb-model-workbench .kb-model-scroll {
   min-height: 0;
   max-height: none;
   flex: 1;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0.875rem 1.25rem 1rem;
 }
 
-.kb-model-workbench .kb-model-actionbar {
-  margin-top: auto;
-}
-
-.kb-model-actionbar-sticky {
+.kb-model-workbench .kb-model-group-head {
   position: sticky;
-  bottom: 0;
-  flex-shrink: 0;
-  border-top: 1px solid var(--border);
-  background: var(--card);
-  padding-top: 0.5rem;
+  top: 0;
+  z-index: 1;
+  background: var(--popover);
+  padding-block: 0.25rem;
 }
 
-.kb-model-empty-hint {
-  margin: 0;
+.kb-model-workbench .kb-model-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+@media (min-width: 42rem) {
+  .kb-model-workbench .kb-model-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kb-model-workbench .kb-model-item {
+  min-width: 0;
+}
+
+.kb-model-model-id {
+  overflow: hidden;
+  min-width: 0;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-model-result {
+  flex-shrink: 0;
+  padding: 0 1.25rem 0.5rem;
+}
+
+.kb-model-dialog-footer {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border-top: 1px solid var(--border);
+  padding: 0.75rem 1.25rem;
+}
+
+.kb-model-selection {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 18rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.kb-model-selection-empty {
   color: var(--muted-foreground);
   font-size: 0.75rem;
 }
 
-@media (max-width: 1519.98px) {
-  .kb-engine-workbench[data-pane='logs'] .kb-engine-model-panel {
-    display: none;
-  }
-
-  .kb-engine-workbench[data-pane='models'] .kb-engine-log-panel {
-    display: none;
-  }
+.kb-model-selection-text {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-@media (min-width: 1040px) and (max-width: 1519.98px) {
-  .kb-engine-workbench {
-    display: grid;
-    grid-template-columns: 300px minmax(0, 1fr);
-    grid-template-areas:
-      'hero hero'
-      'rail segmented'
-      'rail stack';
-    align-items: start;
-  }
-
-  .kb-engine-hero {
-    grid-area: hero;
-  }
-
-  .kb-engine-rail {
-    position: sticky;
-    top: 1rem;
-    grid-area: rail;
-    max-height: calc(100dvh - 2rem);
-    overflow-y: auto;
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .kb-engine-segmented {
-    grid-area: segmented;
-  }
-
-  .kb-engine-log-panel,
-  .kb-engine-model-panel {
-    grid-area: stack;
-  }
+.kb-model-selection > .kb-model-selection-text {
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 
-@media (min-width: 1520px) {
-  .kb-engine-workbench {
-    display: grid;
-    grid-template-columns: 300px minmax(0, 1.15fr) minmax(0, 1fr);
-    grid-template-areas:
-      'hero hero hero'
-      'rail log model';
-    align-items: start;
-  }
-
-  .kb-engine-hero {
-    grid-area: hero;
-  }
-
-  .kb-engine-rail {
-    position: sticky;
-    top: 1rem;
-    grid-area: rail;
-    max-height: calc(100dvh - 2rem);
-    overflow-y: auto;
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .kb-engine-segmented {
-    display: none;
-  }
-
-  .kb-engine-log-panel {
-    grid-area: log;
-  }
-
-  .kb-engine-model-panel {
-    grid-area: model;
-  }
+.kb-model-role {
+  width: auto;
+  max-width: 14rem;
+  min-width: 0;
+  flex: 0 0 auto;
 }
 
-@media (max-width: 720px) {
-  .kb-engine-rail {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.kb-model-role [data-slot='select'],
+.kb-model-role [data-slot='select-trigger'] {
+  width: 100%;
+  max-width: 14rem;
 }
 
-/* 中宽屏切到模型工作台时，两张卡片可在宽主区并排。 */
-@media (min-width: 1040px) and (max-width: 1519.98px) {
-  .kb-engine-workbench[data-pane='models'] .kb-model-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
-  }
+.kb-model-role [data-slot='select-trigger'] {
+  min-width: 0;
+}
+
+.kb-model-selection-name {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.kb-model-selection-provider {
+  color: var(--muted-foreground);
+}
+
+.kb-model-footer-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.5rem;
+}
+
+.kb-model-top-actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.375rem;
+}
+
+.kb-model-selected {
+  overflow: hidden;
+  max-width: 18rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ---- 模型复制 --------------------------------------------------------- */
@@ -1212,14 +1228,6 @@
   display: inline-flex;
   flex-shrink: 0;
   color: var(--primary);
-}
-
-.kb-model-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.5rem;
 }
 
 /* ---- 安装向导 --------------------------------------------------------- */
