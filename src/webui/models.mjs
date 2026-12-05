@@ -162,6 +162,34 @@ export function routeBaseUrlOf(route, role = '') {
   return ''
 }
 
+/**
+ * 从路由的 apiKey 池里选出该模型实际使用的一把 key。
+ * ChatLuna 的 `route.apiKey` 可能是逗号/空白分隔的多把 key（splitApiKeys 去重保序），
+ * `model.keys` 是这些 key 的下标数组；取第一个有效下标，否则回退第 0 把。
+ */
+function splitApiKeys(value) {
+  if (typeof value !== 'string' || value === '') return []
+  const keys = []
+  const seen = new Set()
+  for (const part of value.split(/[\s,]+/)) {
+    if (part === '' || seen.has(part)) continue
+    seen.add(part)
+    keys.push(part)
+  }
+  return keys
+}
+
+export function selectRouteApiKey(routeApiKey, modelKeys) {
+  const keys = splitApiKeys(routeApiKey)
+  if (keys.length === 0) return ''
+  const indexes = Array.isArray(modelKeys) ? modelKeys : []
+  for (const index of indexes) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= keys.length) continue
+    return keys[index]
+  }
+  return keys[0]
+}
+
 function protocolHintOf(route, baseUrl) {
   const pkg = textOf(route?.packageName, ID_MAX)
   if (baseUrl === '') return undefined
@@ -459,14 +487,15 @@ export function createModelBridge(options = {}) {
     const materializedRoute =
       (index >= 0 ? routes[index] : undefined) ??
       routes.find((route) => isPlainObject(route) && route.id === found.route.id)
-    const apiKey = textOf(materializedRoute?.apiKey, 8192)
+    const keyPool = textOf(materializedRoute?.apiKey, 8192)
+    const apiKey = selectRouteApiKey(keyPool, found.model?.keys)
     if (apiKey === '') {
       throw new ModelBridgeError('MISSING_CREDENTIAL', '该模型配置缺少可用的 API Key')
     }
 
     const token = await tokenOf()
-    // 密钥只进这一次请求体；后续错误与返回值都按 secrets 擦除。
-    const secrets = [apiKey, token]
+    // 密钥只进这一次请求体；错误按整池、单 key 与 token 一起擦除。
+    const secrets = [keyPool, ...splitApiKeys(keyPool), apiKey, token]
     const body = buildModelCreateBody({
       role: found.type,
       baseUrl: found.baseUrl,

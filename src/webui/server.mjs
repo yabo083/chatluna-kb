@@ -274,7 +274,8 @@ const OPTION_TEXT_MAX = 160
 
 function optionText(value) {
   if (typeof value !== 'string') return ''
-  const text = value.trim()
+  // 群名/昵称来自适配器，可能夹带控制字符；先清洗再截断。
+  const text = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()
   return text === '' ? '' : text.slice(0, OPTION_TEXT_MAX)
 }
 

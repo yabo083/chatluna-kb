@@ -33,6 +33,12 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
   CopyButton,
   Dialog,
   DialogContent,
@@ -1149,6 +1155,84 @@ function modelSelectionKey(item) {
   return `${item?.providerId ?? ''}\u0000${item?.modelId ?? ''}\u0000${item?.type ?? ''}`
 }
 
+const MODEL_FILTER_LABELS = {
+  chat: '对话',
+  embedding: 'Embedding',
+  vlm: 'VLM',
+  rerank: 'ReRank'
+}
+const MODEL_GROUP_LIMIT = 5
+
+const providerGroupOf = (item) => {
+  const label = typeof item?.providerLabel === 'string' ? item.providerLabel.trim() : ''
+  if (label !== '') return label
+  const id = typeof item?.providerId === 'string' ? item.providerId.trim() : ''
+  return id === '' ? '—' : id
+}
+
+/**
+ * 模型复制列表的搜索/类型筛选/厂商分组（纯函数，SSR 与单测共用）。
+ * - 类型计数与 chips 基于完整目录，只展示有模型的类型；
+ * - 每个厂商默认最多 5 行；选中项所在厂商自动展开到选中行，保证始终可见。
+ * @returns {{matched: object[], counts: Record<string, number>, typeOptions: object[], activeType: string, groups: object[], empty: boolean}}
+ */
+export function modelCopyReport(models, options = {}) {
+  const list = Array.isArray(models) ? models.filter((item) => item !== null && typeof item === 'object') : []
+  const query = typeof options.query === 'string' ? options.query.trim() : ''
+  const requestedType = typeof options.type === 'string' && options.type !== '' ? options.type : 'all'
+  const selectedKey = typeof options.selectedKey === 'string' ? options.selectedKey : ''
+  const expanded = options.expanded !== null && typeof options.expanded === 'object' ? options.expanded : {}
+  const matched =
+    query === ''
+      ? list
+      : list.filter((item) =>
+          matchesQuery(query, item.providerLabel, item.providerId, item.modelId, item.baseUrl)
+        )
+  // 计数基于完整目录，chips 在搜索过程中保持稳定；只展示有模型的类型。
+  const counts = { all: list.length }
+  for (const item of list) {
+    if (MODEL_TYPE_LABELS[item.type] === undefined) continue
+    counts[item.type] = (counts[item.type] ?? 0) + 1
+  }
+  const typeOptions = [
+    { value: 'all', label: '全部', count: counts.all },
+    ...MODEL_TYPE_ORDER.filter((type) => (counts[type] ?? 0) > 0).map((type) => ({
+      value: type,
+      label: MODEL_FILTER_LABELS[type] ?? type,
+      count: counts[type]
+    }))
+  ]
+  const activeType = requestedType === 'all' || counts[requestedType] > 0 ? requestedType : 'all'
+  const typed = activeType === 'all' ? matched : matched.filter((item) => item.type === activeType)
+  const groupMap = new Map()
+  for (const item of typed) {
+    const key = providerGroupOf(item)
+    if (!groupMap.has(key)) groupMap.set(key, [])
+    groupMap.get(key).push(item)
+  }
+  const groups = []
+  for (const [key, items] of groupMap) {
+    const selectedIndex = items.findIndex((item) => modelSelectionKey(item) === selectedKey)
+    const isExpanded = expanded[key] === true
+    const limit = isExpanded
+      ? items.length
+      : selectedIndex >= MODEL_GROUP_LIMIT
+        ? selectedIndex + 1
+        : Math.min(items.length, MODEL_GROUP_LIMIT)
+    const visible = items.slice(0, limit)
+    groups.push({
+      key,
+      label: key,
+      items: visible,
+      total: items.length,
+      hidden: items.length - visible.length,
+      expanded: isExpanded,
+      hasSelected: selectedIndex >= 0
+    })
+  }
+  return { matched, counts, typeOptions, activeType, groups, empty: typed.length === 0 }
+}
+
 /**
  * 纯渲染层：所有状态与请求都在 ModelCopyPanel 里，便于 SSR 桩测试直接喂模型。
  * @param {{
@@ -1157,12 +1241,18 @@ function modelSelectionKey(item) {
  *   models: Array<object>,
  *   error?: string,
  *   selectedKey?: string,
+ *   query?: string,
+ *   type?: string,
+ *   expanded?: object,
  *   importing?: boolean,
  *   copyError?: string,
  *   result?: object|null,
  *   onToggle?: Function,
  *   onLoad?: Function,
  *   onSelect?: Function,
+ *   onQueryChange?: Function,
+ *   onTypeChange?: Function,
+ *   onToggleGroup?: Function,
  *   onCopy?: Function
  * }} m
  */
@@ -1170,10 +1260,13 @@ export function modelCopyView(m = {}) {
   const models = Array.isArray(m.models) ? m.models : []
   const selectedKey = typeof m.selectedKey === 'string' ? m.selectedKey : ''
   const selected = models.find((item) => modelSelectionKey(item) === selectedKey) ?? null
-  const groups = MODEL_TYPE_ORDER.map((type) => ({
-    type,
-    items: models.filter((item) => item?.type === type)
-  })).filter((group) => group.items.length > 0)
+  const query = typeof m.query === 'string' ? m.query : ''
+  const report = modelCopyReport(models, {
+    query,
+    type: m.type,
+    expanded: m.expanded,
+    selectedKey
+  })
   const selectedRoles = selected === null ? [] : importRolesFor(selected)
   const activeImportRole = selectedRoles.includes(m.importRole) ? m.importRole : selected?.type
   const result = m.result !== null && typeof m.result === 'object' ? m.result : null
@@ -1239,64 +1332,132 @@ export function modelCopyView(m = {}) {
               state === 'ready' && models.length === 0
                 ? h('p', { className: 'kb-muted-text' }, 'ChatLuna 暂无可用于复制的知识库模型。')
                 : null,
-              groups.map((group) =>
-                h(
-                  'div',
-                  { key: group.type, className: 'kb-model-group' },
-                  h('p', { className: 'kb-model-group-title' }, MODEL_TYPE_LABELS[group.type] ?? group.type),
-                  h(
-                    'ul',
-                    { className: 'kb-model-list' },
-                    group.items.map((item) => {
-                      const key = modelSelectionKey(item)
-                      const active = key === selectedKey
-                      const role = modelRoleLabel(item.type)
-                      const roles = importRolesFor(item)
-                      return h(
-                        'li',
-                        { key },
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'kb-model-item',
-                            'aria-pressed': active,
-                            onClick: typeof m.onSelect === 'function' ? () => m.onSelect(key) : undefined
-                          },
-                          h(
-                            'span',
-                            { className: 'kb-model-main' },
-                            h(
-                              'span',
-                              { className: 'kb-model-title' },
-                              `${item.providerLabel || item.providerId || '—'} · ${item.modelId || '—'}`,
-                              h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, role),
-                              item.supportsVision === true ? h(Badge, { variant: 'secondary' }, '支持视觉') : null,
-                              item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null
-                            ),
-                            h(
-                              'span',
-                              { className: 'kb-model-url', title: item.baseUrl || '' },
-                              shortenUrl(item.baseUrl)
-                            ),
-                            item.protocolHint
-                              ? h(
-                                  'span',
-                                  { className: 'kb-muted-text' },
-                                  '该路由使用非 OpenAI 原生协议，复制后可能需要在 WeKnora 中调整接口类型。'
-                                )
-                              : null
-                            
-                          ),
-                          active
-                            ? h('span', { className: 'kb-model-check', 'aria-hidden': true }, h(UiIcon, { name: 'check' }))
-                            : null
-                        )
-                      )
+              state === 'ready' && models.length > 0
+                ? h(
+                    'div',
+                    { className: 'kb-model-toolbar' },
+                    h(SearchBox, {
+                      value: query,
+                      onChange: (value) =>
+                        typeof m.onQueryChange === 'function' ? m.onQueryChange(value) : undefined,
+                      placeholder: '搜索厂商、模型或 baseUrl…',
+                      clearLabel: '清除搜索'
+                    }),
+                    h(FilterChips, {
+                      options: report.typeOptions,
+                      value: report.activeType,
+                      onChange: (value) =>
+                        typeof m.onTypeChange === 'function' ? m.onTypeChange(value) : undefined,
+                      label: '按模型类型筛选'
                     })
                   )
-                )
-              ),
+                : null,
+              state === 'ready' && models.length > 0 && report.empty
+                ? h('p', { className: 'kb-muted-text' }, '没有匹配的模型；调整搜索关键词或类型筛选。')
+                : null,
+              state === 'ready' && report.groups.length > 0
+                ? h(
+                    'div',
+                    { className: 'kb-model-scroll' },
+                    report.groups.map((group) =>
+                      h(
+                        'div',
+                        { key: group.key, className: 'kb-model-group' },
+                        h(
+                          'div',
+                          { className: 'kb-model-group-head' },
+                          h('p', { className: 'kb-model-group-title' }, group.label),
+                          h(Badge, { variant: 'outline' }, String(group.total))
+                        ),
+                        h(
+                          'ul',
+                          { className: 'kb-model-list' },
+                          group.items.map((item) => {
+                            const key = modelSelectionKey(item)
+                            const active = key === selectedKey
+                            const role = modelRoleLabel(item.type)
+                            return h(
+                              'li',
+                              { key },
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'kb-model-item',
+                                  'aria-pressed': active,
+                                  onClick: typeof m.onSelect === 'function' ? () => m.onSelect(key) : undefined
+                                },
+                                h(
+                                  'span',
+                                  { className: 'kb-model-main' },
+                                  h(
+                                    'span',
+                                    { className: 'kb-model-title' },
+                                    `${item.providerLabel || item.providerId || '—'} · ${item.modelId || '—'}`,
+                                    h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, role),
+                                    item.supportsVision === true
+                                      ? h(Badge, { variant: 'secondary' }, '支持视觉')
+                                      : null,
+                                    item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null
+                                  ),
+                                  h(
+                                    'span',
+                                    { className: 'kb-model-url', title: item.baseUrl || '' },
+                                    shortenUrl(item.baseUrl)
+                                  ),
+                                  item.protocolHint
+                                    ? h(
+                                        'span',
+                                        { className: 'kb-muted-text' },
+                                        '该路由使用非 OpenAI 原生协议，复制后可能需要在 WeKnora 中调整接口类型。'
+                                      )
+                                    : null
+                                ),
+                                active
+                                  ? h(
+                                      'span',
+                                      { className: 'kb-model-check', 'aria-hidden': true },
+                                      h(UiIcon, { name: 'check' })
+                                    )
+                                  : null
+                              )
+                            )
+                          })
+                        ),
+                        group.hidden > 0
+                          ? h(
+                              Button,
+                              {
+                                variant: 'ghost',
+                                size: 'sm',
+                                className: 'kb-model-more',
+                                onClick: () =>
+                                  typeof m.onToggleGroup === 'function'
+                                    ? m.onToggleGroup(group.key)
+                                    : undefined
+                              },
+                              `显示更多 ${group.hidden}`
+                            )
+                          : null,
+                        group.expanded && group.total > MODEL_GROUP_LIMIT
+                          ? h(
+                              Button,
+                              {
+                                variant: 'ghost',
+                                size: 'sm',
+                                className: 'kb-model-more',
+                                onClick: () =>
+                                  typeof m.onToggleGroup === 'function'
+                                    ? m.onToggleGroup(group.key)
+                                    : undefined
+                              },
+                              '收起'
+                            )
+                          : null
+                      )
+                    )
+                  )
+                : null,
               m.copyError ? errorAlert(m.copyError, '复制失败') : null,
               result !== null
                 ? h(
@@ -1367,6 +1528,9 @@ function ModelCopyPanel() {
   const [error, setError] = useState('')
   const [selectedKey, setSelectedKey] = useState('')
   const [importRole, setImportRole] = useState('')
+  const [query, setQuery] = useState('')
+  const [modelType, setModelType] = useState('all')
+  const [expanded, setExpanded] = useState({})
   const [importing, setImporting] = useState(false)
   const [copyError, setCopyError] = useState('')
   const [result, setResult] = useState(null)
@@ -1379,6 +1543,9 @@ function ModelCopyPanel() {
       const list = Array.isArray(response?.models) ? response.models : []
       setModels(list)
       setSelectedKey('')
+      setQuery('')
+      setModelType('all')
+      setExpanded({})
       setState('ready')
     } catch (err) {
       setError(apiErrorMessage(err))
@@ -1414,6 +1581,9 @@ function ModelCopyPanel() {
     models,
     error,
     selectedKey,
+    query,
+    type: modelType,
+    expanded,
     importRole,
     importing,
     copyError,
@@ -1426,6 +1596,10 @@ function ModelCopyPanel() {
       setCopyError('')
       setResult(null)
     },
+    onQueryChange: (value) => setQuery(value),
+    onTypeChange: (value) => setModelType(value === '' ? 'all' : value),
+    onToggleGroup: (key) =>
+      setExpanded((current) => ({ ...current, [key]: current[key] !== true })),
     onCopy: copy
   })
 }
@@ -2562,37 +2736,49 @@ function RuleLevelSelect({ value, options, disabled, onChange }) {
 }
 
 /**
- * 可搜索 + 可手输：ui-kit Input 加原生 datalist（value=ID，label 带名称）。
- * 目录为空时仍可输入任意 ID，留空表示不限。
+ * 可搜索 + 可手输的候选选择器：Combobox 提供真实下拉列表，输入框本身负责手输兜底。
+ * 目录为空时仍可输入任意 ID，留空表示不限；已选旧值不在目录中时照常回显。
  */
-function RulePicker({ id, value, options, placeholder, disabled, onChange }) {
-  const listId = `${id}-options`
+function RulePicker({ id, value, options, placeholder, emptyLabel, disabled, onChange }) {
+  const items = []
+  const labels = new Map()
+  for (const item of Array.isArray(options) ? options : []) {
+    const raw = String(item.id)
+    if (labels.has(raw)) continue
+    items.push(raw)
+    const name = typeof item.name === 'string' ? item.name.trim() : ''
+    labels.set(raw, name === '' ? raw : `${name} · ${raw}`)
+  }
   return h(
-    'div',
-    { className: 'kb-rule-picker' },
-    h(Input, {
+    Combobox,
+    {
+      items,
+      // 只有命中目录的值才算选中；手输的任意 ID 依靠 inputValue 回显。
+      value: items.includes(value) ? value : null,
+      inputValue: value ?? '',
+      disabled,
+      onInputValueChange: (next) => onChange(typeof next === 'string' ? next : ''),
+      onValueChange: (next) => onChange(next === null || next === undefined ? '' : String(next))
+    },
+    h(ComboboxInput, {
       id,
-      type: 'text',
-      value: value ?? '',
+      className: 'kb-rule-picker-input',
       placeholder,
       disabled,
       autoComplete: 'off',
-      list: listId,
-      'aria-label': placeholder,
-      onChange: (event) => onChange(event.target.value)
+      'aria-label': placeholder
     }),
     h(
-      'datalist',
-      { id: listId },
-      (Array.isArray(options) ? options : []).map((item) => {
-        const raw = String(item.id)
-        const name = typeof item.name === 'string' ? item.name.trim() : ''
-        return h('option', {
-          key: `${item.platform ?? ''}\u0000${raw}`,
-          value: raw,
-          label: name === '' ? raw : `${name} · ${raw}`
-        })
-      })
+      ComboboxContent,
+      null,
+      h(ComboboxEmpty, null, emptyLabel ?? '无匹配，可直接输入 ID'),
+      h(ComboboxList, null, (raw) =>
+        h(
+          ComboboxItem,
+          { key: raw, value: raw },
+          h('span', { className: 'kb-rule-picker-name' }, labels.get(String(raw)) ?? String(raw))
+        )
+      )
     )
   )
 }
@@ -2897,6 +3083,7 @@ export function RuleEditor({
                   value: draft.guildId ?? '',
                   options: guilds,
                   placeholder: '不限；搜索群名称或直接输入群 ID',
+                  emptyLabel: '引擎离线或暂无群，可直接输入群 ID',
                   disabled: saving,
                   onChange: change('guildId')
                 })
@@ -2910,6 +3097,7 @@ export function RuleEditor({
               value: draft.userId ?? '',
               options: users,
               placeholder: '不限；搜索昵称或直接输入用户 ID',
+              emptyLabel: '引擎离线或暂无用户，可直接输入用户 ID',
               disabled: saving,
               onChange: change('userId')
             })

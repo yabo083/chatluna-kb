@@ -1265,10 +1265,44 @@ export function apply(ctx, config) {
       return out
     }
 
-    const [guilds, users] = await Promise.all([
+    const [botGuilds, botUsers] = await Promise.all([
       collect('getGuildList'),
       collect('getFriendList')
     ])
+    // routing.peers 记录了历史会话里的群/用户（含 QQ openid 映射后的名称）；
+    // 适配器不提供 getGuildList/getFriendList 时，这是唯一可靠的候选来源。
+    const peersOf = async (kind) => {
+      try {
+        const service = typeof ctx.get === 'function' ? ctx.get('routing') : undefined
+        if (typeof service?.peers?.search !== 'function') return []
+        return await service.peers.search({ kind, limit })
+      } catch {
+        return []
+      }
+    }
+    const mergePeers = (target, rows) => {
+      const seen = new Set(target.map((item) => `${item.platform}\u0000${item.id}`))
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const platform = String(row?.platform ?? '').trim().slice(0, 80)
+        const id = String(row?.id ?? '').trim()
+        if (id === '' || seen.has(`${platform}\u0000${id}`)) continue
+        seen.add(`${platform}\u0000${id}`)
+        const name = String(row?.name ?? '').trim().slice(0, 120)
+        target.push(name === '' ? { platform, id } : { platform, id, name })
+        if (target.length >= limit) break
+      }
+      return target
+    }
+    const [guildPeers, userPeers] = await Promise.all([peersOf('guild'), peersOf('user')])
+    const guilds = mergePeers(botGuilds, guildPeers)
+    const users = mergePeers(botUsers, userPeers)
+    for (const item of [...guilds, ...users]) {
+      const platform = String(item?.platform ?? '').trim()
+      if (platform !== '' && !seenPlatforms.has(platform)) {
+        seenPlatforms.add(platform)
+        platforms.push(platform)
+      }
+    }
     let kbs = []
     try {
       const list = await catalog()

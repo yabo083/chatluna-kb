@@ -313,8 +313,16 @@
   gap: 0.375rem;
 }
 
-.kb-rule-picker input {
+.kb-rule-picker input,
+.kb-rule-picker-input {
   width: 100%;
+}
+
+.kb-rule-picker-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .kb-rule-matrix {
@@ -647,10 +655,43 @@
 }
 
 /* ---- 模型复制 --------------------------------------------------------- */
+.kb-model-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.kb-model-toolbar > :first-child {
+  min-width: 14rem;
+  flex: 1 1 16rem;
+}
+
+.kb-model-scroll {
+  display: flex;
+  max-height: 22rem;
+  flex-direction: column;
+  gap: 0.75rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 0.25rem;
+}
+
 .kb-model-group {
   display: flex;
   flex-direction: column;
   gap: 0.375rem;
+}
+
+.kb-model-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.kb-model-more {
+  align-self: flex-start;
 }
 
 .kb-model-group-title {
