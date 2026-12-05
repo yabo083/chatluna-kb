@@ -1,17 +1,8 @@
 name: Publish npm package
-
-on:
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "npm publish --dry-run only"
-        type: boolean
-        default: false
-
+on: workflow_dispatch
 permissions:
   contents: read
   id-token: write
-
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -21,14 +12,7 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Publish with provenance
-        env:
-          NODE_AUTH_TOKEN: ""
-        run: |
+      - run: |
           set -euo pipefail
           npm install -g npm@latest
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            npm publish --provenance --access public --dry-run
-          else
-            npm publish --provenance --access public
-          fi
+          npm publish --provenance --access public
