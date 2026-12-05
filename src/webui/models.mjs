@@ -21,7 +21,7 @@ const ROUTE_MODELS_MAX = 512
 const MESSAGE_MAX = 200
 const DEFAULT_TIMEOUT_MS = 15_000
 
-const IMPORT_ROLES = new Set(['embedding', 'vlm'])
+const IMPORT_ROLES = new Set(['embedding', 'chat', 'vlm', 'rerank'])
 
 export class ModelBridgeError extends Error {
   constructor(code, message) {
@@ -71,7 +71,7 @@ function validateImportInput(input) {
     throw new ModelBridgeError('INVALID_ARGUMENT', '模型导入参数必须是对象')
   }
   if (typeof input.role !== 'string' || !IMPORT_ROLES.has(input.role)) {
-    throw new ModelBridgeError('INVALID_ARGUMENT', 'role 必须是 embedding 或 vlm')
+    throw new ModelBridgeError('INVALID_ARGUMENT', 'role 必须是 embedding、chat、vlm 或 rerank')
   }
   const providerId = textOf(input.providerId, ID_MAX)
   const modelId = textOf(input.modelId, ID_MAX)
@@ -105,15 +105,75 @@ function capabilitiesOf(model) {
   return out
 }
 
-/** embed* → embedding；vision/image/vlm → vlm；其余模型不进入复制清单。 */
-export function modelTypeOf(capabilities) {
+const VISION_CAPABILITIES = new Set(['vision', 'vlm'])
+
+function normalizedCapabilities(capabilities) {
   const list = Array.isArray(capabilities) ? capabilities : []
-  const lower = list.map((item) => (typeof item === 'string' ? item.toLowerCase() : ''))
+  return list.map((item) => (typeof item === 'string' ? item.toLowerCase() : ''))
+}
+
+/**
+ * ChatLuna 能力 → 复制角色。能力是叠加的，不能按「看到 vision 就是 VLM」一刀切：
+ * - embed* → embedding
+ * - rerank* → rerank
+ * - 只有 draw（或 image* 且无 chat）→ 生图模型，不进知识库清单
+ * - chat → 对话（KnowledgeQA）；同时有 vision 时附带 supportsVision
+ * - 仅 vision/vlm 且无 chat/draw → 纯视觉（VLLM）
+ */
+export function modelTypeOf(capabilities) {
+  const lower = normalizedCapabilities(capabilities)
   if (lower.some((item) => item.startsWith('embed'))) return 'embedding'
-  if (lower.some((item) => item === 'vision' || item === 'image' || item === 'vlm' || item.startsWith('image'))) {
-    return 'vlm'
-  }
+  if (lower.some((item) => item.startsWith('rerank'))) return 'rerank'
+  const hasChat = lower.some((item) => item === 'chat' || item === 'knowledgeqa')
+  const hasDraw = lower.some((item) => item === 'draw' || item.startsWith('image'))
+  if (hasDraw && !hasChat) return null
+  if (hasChat) return 'chat'
+  if (lower.some((item) => VISION_CAPABILITIES.has(item))) return 'vlm'
   return null
+}
+
+/** 一个模型允许导入的角色；带视觉的对话模型可二选一。 */
+export function modelRolesOf(capabilities) {
+  const type = modelTypeOf(capabilities)
+  if (type === null) return []
+  const lower = normalizedCapabilities(capabilities)
+  if (type === 'chat' && lower.some((item) => VISION_CAPABILITIES.has(item))) {
+    return ['chat', 'vlm']
+  }
+  return [type]
+}
+
+export function modelSupportsVision(capabilities) {
+  const lower = normalizedCapabilities(capabilities)
+  return lower.some((item) => VISION_CAPABILITIES.has(item))
+}
+
+/** 复合路由把端点按协议拆分；按模型角色选择能用的 baseUrl。 */
+export function routeBaseUrlOf(route, role = '') {
+  if (route === null || typeof route !== 'object') return ''
+  const candidates =
+    role === 'rerank'
+      ? [route.rerank, route.baseURL, route.baseUrl, route.chat, route.responses]
+      : [route.baseURL, route.baseUrl, route.chat, route.responses]
+  for (const candidate of candidates) {
+    const value = textOf(candidate, URL_MAX)
+    if (value !== '') return value.replace(/\/+$/, '')
+  }
+  return ''
+}
+
+function protocolHintOf(route, baseUrl) {
+  const pkg = textOf(route?.packageName, ID_MAX)
+  if (baseUrl === '') return undefined
+  if (pkg === '@ai-sdk/anthropic' && !/\/openai(?:\/|$)/i.test(baseUrl)) return 'anthropic'
+  if (
+    pkg === '@ai-sdk/google' &&
+    /generativelanguage\.googleapis\.com/i.test(baseUrl) &&
+    !/\/openai(?:\/|$)/i.test(baseUrl)
+  ) {
+    return 'google'
+  }
+  return undefined
 }
 
 function dimensionOf(model) {
@@ -149,7 +209,6 @@ export function collectChatlunaModels(entries) {
     for (const route of routesOf(entry)) {
       if (!isPlainObject(route)) continue
       const routeId = textOf(route.id, ID_MAX)
-      const baseUrl = textOf(route.baseURL ?? route.baseUrl, URL_MAX)
       for (const model of modelsOf(route)) {
         if (!isPlainObject(model)) continue
         const modelId = textOf(model.id, ID_MAX)
@@ -160,7 +219,10 @@ export function collectChatlunaModels(entries) {
         const key = `${providerId}\u0000${routeId}\u0000${modelId}\u0000${type}`
         if (seen.has(key)) continue
         seen.add(key)
-        out.push({
+        const baseUrl = routeBaseUrlOf(route, type)
+        const supportsVision = modelSupportsVision(capabilities)
+        const protocolHint = protocolHintOf(route, baseUrl)
+        const card = {
           providerId,
           providerLabel:
             textOf(entry.label, LABEL_MAX) || textOf(route.displayName, LABEL_MAX) || providerId,
@@ -170,7 +232,10 @@ export function collectChatlunaModels(entries) {
           baseUrl,
           dimension: dimensionOf(model),
           capabilities
-        })
+        }
+        if (supportsVision) card.supportsVision = true
+        if (protocolHint !== undefined) card.protocolHint = protocolHint
+        out.push(card)
         if (out.length >= MODELS_MAX) return out
       }
     }
@@ -191,16 +256,17 @@ export function findChatlunaModel(entries, input) {
       for (const model of modelsOf(route)) {
         if (!isPlainObject(model) || textOf(model.id, ID_MAX) !== wanted.modelId) continue
         const capabilities = capabilitiesOf(model)
-        const type = modelTypeOf(capabilities)
-        if (type !== wanted.role) continue
+        if (!modelRolesOf(capabilities).includes(wanted.role)) continue
         return {
           input: wanted,
           entry,
           route,
           model,
-          type,
-          baseUrl: textOf(route.baseURL ?? route.baseUrl, URL_MAX),
+          type: wanted.role,
+          baseUrl: routeBaseUrlOf(route, wanted.role),
           dimension: dimensionOf(model),
+          supportsVision: modelSupportsVision(capabilities),
+          protocolHint: protocolHintOf(route, routeBaseUrlOf(route, wanted.role)),
           displayName:
             textOf(model.displayName, NAME_MAX) ||
             textOf(model.name, NAME_MAX) ||
@@ -231,25 +297,49 @@ function sessionTokenOf(login) {
 }
 
 /** POST body 构造单独导出，测试可以断言明文 key 只出现在 parameters.api_key。 */
-export function buildModelCreateBody({ role, baseUrl, apiKey, modelId, displayName, dimension }) {
+export function buildModelCreateBody({
+  role,
+  baseUrl,
+  apiKey,
+  modelId,
+  displayName,
+  dimension,
+  supportsVision = false,
+  protocolHint = ''
+}) {
   const embedding = role === 'embedding'
+  const chat = role === 'chat'
+  const rerank = role === 'rerank'
+  const provider = rerank
+    ? 'generic'
+    : protocolHint === 'anthropic'
+      ? 'anthropic'
+      : protocolHint === 'google'
+        ? 'gemini'
+        : 'openai'
   const body = {
     name: textOf(modelId, ID_MAX),
     display_name: textOf(displayName, NAME_MAX) || textOf(modelId, ID_MAX),
-    type: embedding ? 'Embedding' : 'VLLM',
+    type: embedding ? 'Embedding' : chat ? 'KnowledgeQA' : rerank ? 'Rerank' : 'VLLM',
     source: 'remote',
-    description: embedding ? '从 ChatLuna 复制的 Embedding 模型' : '从 ChatLuna 复制的视觉模型',
+    description: embedding
+      ? '从 ChatLuna 复制的 Embedding 模型'
+      : chat
+        ? '从 ChatLuna 复制的对话模型'
+        : rerank
+          ? '从 ChatLuna 复制的 ReRank 模型'
+          : '从 ChatLuna 复制的视觉模型',
     parameters: {
       base_url: textOf(baseUrl, URL_MAX),
       api_key: typeof apiKey === 'string' ? apiKey : '',
       interface_type: 'openai',
-      provider: 'openai'
+      provider
     }
   }
   if (embedding && Number.isSafeInteger(dimension) && dimension > 0) {
     body.parameters.embedding_parameters = { dimension }
   }
-  if (!embedding) body.supports_vision = true
+  if (supportsVision || role === 'vlm') body.parameters.supports_vision = true
   return body
 }
 
@@ -383,7 +473,9 @@ export function createModelBridge(options = {}) {
       apiKey,
       modelId: found.input.modelId,
       displayName: found.displayName,
-      dimension: found.dimension
+      dimension: found.dimension,
+      supportsVision: found.supportsVision,
+      protocolHint: found.protocolHint
     })
 
     let response
@@ -419,6 +511,7 @@ export function createModelBridge(options = {}) {
           ? declaredDimension
           : found.dimension
     }
+    if (found.supportsVision === true) result.supportsVision = true
     if (onChange !== null) {
       try {
         onChange()

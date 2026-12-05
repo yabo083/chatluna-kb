@@ -148,7 +148,7 @@ async function findEmbeddingModel(http, apiKey, name) {
       listOf(res.json).find(
         (model) =>
           String(model?.name ?? '') === wanted &&
-          (model?.type === undefined || String(model.type) === 'embedding')
+          (model?.type === undefined || String(model.type).toLowerCase() === 'embedding')
       ) ?? null
     )
   } catch {
@@ -182,7 +182,7 @@ async function createEmbeddingModel(http, apiKey, embedding, embeddingKey, logge
   if (!embedding?.baseUrl) throw new Error('embedding.baseUrl 未配置')
   const body = {
     name: embedding.model,
-    type: 'embedding',
+    type: 'Embedding',
     source: 'remote',
     display_name: embedding.displayName ?? embedding.model,
     description: embedding.description ?? 'ChatLuna 自动配置的 Embedding 模型',

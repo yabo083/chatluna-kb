@@ -53,8 +53,9 @@ const RULES_CHARS_MAX = 256 * 1024
  *   testEmbedding?: (input: {baseUrl: string, model?: string, apiKey?: string}) => unknown,
  *   saveEmbedding?: (input: {baseUrl: string, model?: string, apiKeyFile?: string, apiKey?: string, dimension?: number}) => unknown,
  *   listChatlunaModels?: () => unknown,
- *   importChatlunaModel?: (input: {role: 'embedding' | 'vlm', providerId: string, modelId: string}) => unknown,
- *   listWeKnoraModels?: () => unknown
+ *   importChatlunaModel?: (input: {role: 'embedding' | 'chat' | 'vlm' | 'rerank', providerId: string, modelId: string}) => unknown,
+ *   listWeKnoraModels?: () => unknown,
+ *   ruleOptions?: () => unknown
  * }} deps
  * @returns {() => Promise<void>} dispose
  */
@@ -151,6 +152,9 @@ export function registerKbWebUI(ctx, deps) {
         sub.emit(KB_RULES_EVENT)
         return { ok: true }
       })
+    }
+    if (has('ruleOptions')) {
+      action('kb.ruleOptions', async () => ({ ok: true, options: publicRuleOptions(await settings.ruleOptions()) }))
     }
 
     // ---- Phase 4 安装向导 --------------------------------------------------
@@ -261,6 +265,77 @@ export function registerKbWebUI(ctx, deps) {
       // 服务已卸载时 removeEntry 是空操作；这里只防止旧版本实现抛错。
     }
     await scope?.dispose?.()
+  }
+}
+
+// ---- 规则选项（只读、脱敏、有界） -----------------------------------------
+const OPTION_MAX = 200
+const OPTION_TEXT_MAX = 160
+
+function optionText(value) {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  return text === '' ? '' : text.slice(0, OPTION_TEXT_MAX)
+}
+
+function optionList(value) {
+  return Array.isArray(value) ? value.slice(0, OPTION_MAX) : []
+}
+
+/** 只投影规则编辑器需要的字段；bot/guild/user 的其他属性一律丢弃。 */
+export function publicRuleOptions(input) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const platforms = []
+  const seenPlatforms = new Set()
+  for (const raw of optionList(source.platforms)) {
+    const value = optionText(raw)
+    if (value === '' || seenPlatforms.has(value)) continue
+    seenPlatforms.add(value)
+    platforms.push(value)
+  }
+  const people = (key) => {
+    const out = []
+    const seen = new Set()
+    for (const raw of optionList(source[key])) {
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const platform = optionText(raw.platform)
+      const id = optionText(raw.id)
+      if (id === '') continue
+      const dedupe = `${platform}\u0000${id}`
+      if (seen.has(dedupe)) continue
+      seen.add(dedupe)
+      const item = { platform, id }
+      const name = optionText(raw.name)
+      if (name !== '') item.name = name
+      out.push(item)
+    }
+    return out
+  }
+  const kbs = []
+  const seenKbs = new Set()
+  for (const raw of optionList(source.kbs)) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const id = optionText(raw.id)
+    if (id === '' || seenKbs.has(id)) continue
+    seenKbs.add(id)
+    const item = { id }
+    const name = optionText(raw.name)
+    if (name !== '') item.name = name
+    kbs.push(item)
+  }
+  return {
+    platforms,
+    guilds: people('guilds'),
+    users: people('users'),
+    kbs,
+    levels: [
+      { value: 0, label: '0 · 访客' },
+      { value: 1, label: '1 · 普通用户' },
+      { value: 2, label: '2 · 成员' },
+      { value: 3, label: '3 · 群管' },
+      { value: 4, label: '4 · 管理员' },
+      { value: 5, label: '5 · 主人' }
+    ]
   }
 }
 
@@ -402,7 +477,7 @@ const MODEL_URL_MAX = 2048
 const MODEL_CAP_MAX = 32
 const MODEL_CAP_LEN_MAX = 64
 const MODEL_DIMENSION_MAX = 65536
-const MODEL_ROLES = new Set(['embedding', 'vlm'])
+const MODEL_ROLES = new Set(['embedding', 'chat', 'vlm', 'rerank'])
 const CONTROL_RE = /[\u0000-\u001f\u007f]/
 
 function cleanModelId(value) {
@@ -416,7 +491,7 @@ function cleanModelId(value) {
 /** 校验 `{ role, providerId, modelId }`；返回新对象，绝不放行多余字段。 */
 export function modelImportInput(input) {
   const role = asText(input?.role)
-  if (!MODEL_ROLES.has(role)) throw invalid('role must be embedding or vlm')
+  if (!MODEL_ROLES.has(role)) throw invalid('role must be embedding, chat, vlm or rerank')
   return {
     role,
     providerId: cleanModelId(input?.providerId),
@@ -452,6 +527,9 @@ export function publicModelCard(input) {
   const type = modelString(input.type, MODEL_TYPE_MAX)
   if (type !== undefined) out.type = type
   const baseUrl = modelString(input.baseUrl, MODEL_URL_MAX)
+  if (input.supportsVision === true) out.supportsVision = true
+  const protocolHint = modelString(input.protocolHint, MODEL_TYPE_MAX)
+  if (protocolHint !== undefined) out.protocolHint = protocolHint
   if (baseUrl !== undefined) out.baseUrl = baseUrl
   const source = modelString(input.source, MODEL_TYPE_MAX)
   if (source !== undefined) out.source = source
@@ -484,6 +562,7 @@ export function publicImportResult(input) {
   if (name !== undefined) result.name = name
   const type = modelString(value.type, MODEL_TYPE_MAX)
   if (type !== undefined) result.type = type
+  if (value.supportsVision === true) result.supportsVision = true
   const dimension = Number(value.dimension)
   if (Number.isSafeInteger(dimension) && dimension > 0 && dimension <= MODEL_DIMENSION_MAX) {
     result.dimension = dimension

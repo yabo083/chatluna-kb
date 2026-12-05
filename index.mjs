@@ -1208,6 +1208,81 @@ export function apply(ctx, config) {
     return list
   }
 
+  // 规则编辑器的候选目录：只读、脱敏、有上限。任何平台/引擎失败都降级为空数组，
+  // 前端始终保留手动输入兜底，绝不能因为目录拉取失败而卡住规则编辑。
+  async function readRuleOptions() {
+    const limit = 200
+    const bots = (() => {
+      try {
+        const satori = typeof ctx.get === 'function' ? ctx.get('satori') : undefined
+        const list = satori?.bots ?? ctx.bots
+        return list ? [...list].filter((bot) => bot?.hidden !== true).slice(0, 20) : []
+      } catch {
+        return []
+      }
+    })()
+    const platformOf = (bot) =>
+      String(bot?.platform ?? bot?.adapter?.platform ?? '').trim().slice(0, 80)
+    const platforms = []
+    const seenPlatforms = new Set()
+    for (const bot of bots) {
+      const platform = platformOf(bot)
+      if (platform === '' || seenPlatforms.has(platform)) continue
+      seenPlatforms.add(platform)
+      platforms.push(platform)
+    }
+
+    const collect = async (method) => {
+      const out = []
+      const seen = new Set()
+      for (const bot of bots) {
+        if (typeof bot?.[method] !== 'function') continue
+        let list
+        try {
+          const task = Promise.resolve()
+            .then(() => bot[method]())
+            .catch(() => [])
+          list = await Promise.race([
+            task,
+            new Promise((resolve) => setTimeout(() => resolve([]), 1500))
+          ])
+        } catch {
+          continue
+        }
+        const rows = Array.isArray(list) ? list : Array.isArray(list?.data) ? list.data : []
+        const platform = platformOf(bot)
+        for (const item of rows.slice(0, limit)) {
+          const id = String(item?.id ?? item?.guildId ?? item?.userId ?? '').trim()
+          if (id === '') continue
+          const key = `${platform}\u0000${id}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          const name = String(item?.name ?? item?.nick ?? item?.username ?? '').trim().slice(0, 120)
+          out.push(name === '' ? { platform, id } : { platform, id, name })
+          if (out.length >= limit) return out
+        }
+      }
+      return out
+    }
+
+    const [guilds, users] = await Promise.all([
+      collect('getGuildList'),
+      collect('getFriendList')
+    ])
+    let kbs = []
+    try {
+      const list = await catalog()
+      kbs = list.slice(0, limit).map((kb) => {
+        const id = String(kb?.id ?? '').trim()
+        const name = String(kb?.name ?? '').trim().slice(0, 120)
+        return name === '' ? { id } : { id, name }
+      }).filter((kb) => kb.id !== '')
+    } catch {
+      kbs = []
+    }
+    return { platforms, guilds, users, kbs }
+  }
+
   async function scopeFor(call) {
     await waitReady()
     const scope = await resolveScope(ctx, scopeConfig(), call)
@@ -1574,7 +1649,8 @@ export function apply(ctx, config) {
         // 模型复制：列表已脱敏；导入返回 WeKnora 模型 id/维度，不含密钥。
         listChatlunaModels,
         importChatlunaModel,
-        listWeKnoraModels
+        listWeKnoraModels,
+        ruleOptions: readRuleOptions
       })
     } catch (err) {
       logError('webui', err)

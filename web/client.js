@@ -28,6 +28,7 @@ import {
   CardFooter,
   CardHeader,
   CardTitle,
+  Checkbox,
   CodeValue,
   Collapsible,
   CollapsibleContent,
@@ -49,6 +50,8 @@ import {
   Input,
   PageHeader,
   Progress,
+  RadioGroup,
+  RadioGroupItem,
   SearchBox,
   Section,
   Select,
@@ -61,6 +64,8 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  ToggleGroup,
+  ToggleGroupItem,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -509,6 +514,22 @@ export const RULE_SCENES = [
 ]
 const RULE_LEVEL_MAX = 5
 
+/** 规则编辑器的候选目录；获取失败时仍可用手动输入。 */
+export const EMPTY_RULE_OPTIONS = {
+  platforms: [],
+  guilds: [],
+  users: [],
+  kbs: [],
+  levels: [
+    { value: 0, label: '0 · 访客' },
+    { value: 1, label: '1 · 普通用户' },
+    { value: 2, label: '2 · 成员' },
+    { value: 3, label: '3 · 群管' },
+    { value: 4, label: '4 · 管理员' },
+    { value: 5, label: '5 · 主人' }
+  ]
+}
+
 /** 新建规则的空白草稿：默认兜底规则（all + 无匹配条件）。 */
 export function emptyRuleDraft() {
   return {
@@ -547,6 +568,61 @@ export function parseSpecText(value) {
   if (value === null || value === undefined) return []
   const raw = Array.isArray(value) ? value : String(value).split(/[\n,;，；]+/)
   return specList(raw)
+}
+
+/** 权限矩阵里某一列是否已勾选指定知识库；'*' 通配时不代表单库命中。 */
+export function specHasValue(text, value) {
+  const key = draftText(value).toLowerCase()
+  if (key === '') return false
+  return parseSpecText(text).some((item) => item !== WILDCARD && item.toLowerCase() === key)
+}
+
+/**
+ * 勾选/取消矩阵里的单个知识库，保持草稿仍是一段逗号分隔文本。
+ * - 已存在 '*' 时保持通配，绝不把宽权限悄悄收敛成单库。
+ * - 取消后列表为空则回退到空字符串（序列化为 []）。
+ */
+export function toggleSpecValue(text, value, checked) {
+  const item = draftText(value)
+  const list = parseSpecText(text)
+  if (item === '' || item === WILDCARD) return list.join(', ')
+  if (list[0] === WILDCARD) return WILDCARD
+  const key = item.toLowerCase()
+  const has = list.some((entry) => entry.toLowerCase() === key)
+  if (checked === true) return has ? list.join(', ') : [...list, item].join(', ')
+  return has ? list.filter((entry) => entry.toLowerCase() !== key).join(', ') : list.join(', ')
+}
+
+/** 「全部 (*)」列开关：打开写入 '*'，关闭只移除通配符并保留其余显式项。 */
+export function setSpecWildcard(text, all) {
+  if (all === true) return WILDCARD
+  return parseSpecText(text).filter((item) => item !== WILDCARD).join(', ')
+}
+
+/**
+ * 权限矩阵需要渲染的库：目录中的库在前，再合并草稿里已引用但目录缺失的 ID。
+ * 顺序稳定、按小写去重；'*' 不是库，跳过。
+ */
+export function ruleKbMatrixRows(kbs, draft) {
+  const source = draft !== null && typeof draft === 'object' ? draft : {}
+  const out = []
+  const seen = new Set()
+  const add = (id, name, known = false) => {
+    const text = draftText(id)
+    if (text === '' || text === WILDCARD) return
+    const key = text.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ id: text, name: draftText(name), known: known === true })
+  }
+  for (const kb of Array.isArray(kbs) ? kbs : []) {
+    if (kb === null || typeof kb !== 'object') continue
+    add(kb.id, kb.name, true)
+  }
+  for (const field of ['readableKbs', 'writableKbs', 'manageableKbs', 'defaultKb']) {
+    for (const id of parseSpecText(source[field])) add(id, '')
+  }
+  return out
 }
 
 const draftText = (value) => (typeof value === 'string' ? value.trim() : '')
@@ -1045,7 +1121,23 @@ function engineOfflineCard(status, actions, options) {
 
 // ---- 从 ChatLuna 复制模型配置 ---------------------------------------------
 // 列表只来自服务端脱敏元数据；页面从不接收、保存或展示 API Key。
-const MODEL_TYPE_LABELS = { embedding: 'Embedding 模型', vlm: '视觉模型（VLM）' }
+const MODEL_TYPE_LABELS = {
+  chat: '对话模型',
+  embedding: 'Embedding 模型',
+  vlm: '视觉模型（VLM）',
+  rerank: 'ReRank 模型'
+}
+const MODEL_TYPE_ORDER = ['chat', 'embedding', 'vlm', 'rerank']
+
+function modelRoleLabel(role) {
+  return role === 'vlm' ? 'VLM' : role === 'chat' ? '对话' : role === 'rerank' ? 'ReRank' : 'Embedding'
+}
+
+function importRolesFor(item) {
+  const roles = [item?.type]
+  if (item?.type === 'chat' && item?.supportsVision === true) roles.push('vlm')
+  return roles.filter((role) => MODEL_TYPE_LABELS[role] !== undefined)
+}
 
 function shortenUrl(value, max = 52) {
   const text = typeof value === 'string' ? value : ''
@@ -1078,10 +1170,12 @@ export function modelCopyView(m = {}) {
   const models = Array.isArray(m.models) ? m.models : []
   const selectedKey = typeof m.selectedKey === 'string' ? m.selectedKey : ''
   const selected = models.find((item) => modelSelectionKey(item) === selectedKey) ?? null
-  const groups = [
-    { type: 'embedding', items: models.filter((item) => item?.type === 'embedding') },
-    { type: 'vlm', items: models.filter((item) => item?.type === 'vlm') }
-  ].filter((group) => group.items.length > 0)
+  const groups = MODEL_TYPE_ORDER.map((type) => ({
+    type,
+    items: models.filter((item) => item?.type === type)
+  })).filter((group) => group.items.length > 0)
+  const selectedRoles = selected === null ? [] : importRolesFor(selected)
+  const activeImportRole = selectedRoles.includes(m.importRole) ? m.importRole : selected?.type
   const result = m.result !== null && typeof m.result === 'object' ? m.result : null
   const open = m.open === true
   const state = typeof m.state === 'string' ? m.state : 'idle'
@@ -1140,10 +1234,10 @@ export function modelCopyView(m = {}) {
                 ? errorAlert(m.error, '读取模型列表失败')
                 : null,
               state === 'idle'
-                ? h('p', { className: 'kb-muted-text' }, '点击「加载模型列表」查看可复制的 Embedding / VLM 模型。')
+                ? h('p', { className: 'kb-muted-text' }, '点击「加载模型列表」查看可复制的对话 / Embedding / VLM / ReRank 模型。')
                 : null,
               state === 'ready' && models.length === 0
-                ? h('p', { className: 'kb-muted-text' }, 'ChatLuna 暂无可用于复制的 Embedding / VLM 模型。')
+                ? h('p', { className: 'kb-muted-text' }, 'ChatLuna 暂无可用于复制的知识库模型。')
                 : null,
               groups.map((group) =>
                 h(
@@ -1156,7 +1250,8 @@ export function modelCopyView(m = {}) {
                     group.items.map((item) => {
                       const key = modelSelectionKey(item)
                       const active = key === selectedKey
-                      const role = item.type === 'vlm' ? 'VLM' : 'Embedding'
+                      const role = modelRoleLabel(item.type)
+                      const roles = importRolesFor(item)
                       return h(
                         'li',
                         { key },
@@ -1175,13 +1270,23 @@ export function modelCopyView(m = {}) {
                               'span',
                               { className: 'kb-model-title' },
                               `${item.providerLabel || item.providerId || '—'} · ${item.modelId || '—'}`,
-                              h(Badge, { variant: item.type === 'vlm' ? 'outline' : 'secondary' }, role)
+                              h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, role),
+                              item.supportsVision === true ? h(Badge, { variant: 'secondary' }, '支持视觉') : null,
+                              item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null
                             ),
                             h(
                               'span',
                               { className: 'kb-model-url', title: item.baseUrl || '' },
                               shortenUrl(item.baseUrl)
-                            )
+                            ),
+                            item.protocolHint
+                              ? h(
+                                  'span',
+                                  { className: 'kb-muted-text' },
+                                  '该路由使用非 OpenAI 原生协议，复制后可能需要在 WeKnora 中调整接口类型。'
+                                )
+                              : null
+                            
                           ),
                           active
                             ? h('span', { className: 'kb-model-check', 'aria-hidden': true }, h(UiIcon, { name: 'check' }))
@@ -1210,6 +1315,33 @@ export function modelCopyView(m = {}) {
                 ? h(
                     'div',
                     { className: 'kb-model-footer' },
+                    selectedRoles.length > 1
+                      ? h(
+                          Select,
+                          {
+                            value: activeImportRole,
+                            disabled: m.importing === true,
+                            onValueChange: (next) =>
+                              typeof m.onImportRole === 'function' ? m.onImportRole(String(next)) : undefined
+                          },
+                          h(
+                            SelectTrigger,
+                            { id: 'kb-model-import-role', className: 'kb-rule-select', 'aria-label': '导入为' },
+                            h(SelectValue, null, activeImportRole === 'vlm' ? '仅作为视觉模型 (VLLM)' : '对话模型（含视觉）')
+                          ),
+                          h(
+                            SelectContent,
+                            null,
+                            selectedRoles.map((role) =>
+                              h(
+                                SelectItem,
+                                { key: role, value: role },
+                                role === 'vlm' ? '仅作为视觉模型 (VLLM)' : '对话模型（含视觉）'
+                              )
+                            )
+                          )
+                        )
+                      : null,
                     h(
                       Button,
                       {
@@ -1234,6 +1366,7 @@ function ModelCopyPanel() {
   const [models, setModels] = useState([])
   const [error, setError] = useState('')
   const [selectedKey, setSelectedKey] = useState('')
+  const [importRole, setImportRole] = useState('')
   const [importing, setImporting] = useState(false)
   const [copyError, setCopyError] = useState('')
   const [result, setResult] = useState(null)
@@ -1260,8 +1393,9 @@ function ModelCopyPanel() {
     setCopyError('')
     setResult(null)
     try {
+      const role = importRolesFor(selected).includes(importRole) ? importRole : selected.type
       const response = await callAction('kb.models.import', {
-        role: selected.type,
+        role,
         providerId: selected.providerId,
         modelId: selected.modelId
       })
@@ -1272,7 +1406,7 @@ function ModelCopyPanel() {
     } finally {
       setImporting(false)
     }
-  }, [models, selectedKey])
+  }, [models, selectedKey, importRole])
 
   return modelCopyView({
     open,
@@ -1280,6 +1414,7 @@ function ModelCopyPanel() {
     models,
     error,
     selectedKey,
+    importRole,
     importing,
     copyError,
     result,
@@ -1287,6 +1422,7 @@ function ModelCopyPanel() {
     onLoad: load,
     onSelect: (key) => {
       setSelectedKey(key)
+      setImportRole('')
       setCopyError('')
       setResult(null)
     },
@@ -2377,20 +2513,272 @@ function RuleField({ id, label, error, hint, children }) {
   )
 }
 
-function RuleSceneSelect({ value, disabled, onChange }) {
-  const selected = RULE_SCENES.find((option) => option.value === value) ?? RULE_SCENES[0]
+function RuleSceneToggle({ value, disabled, onChange }) {
+  return h(
+    ToggleGroup,
+    {
+      id: 'kb-rule-scene',
+      value: [value],
+      disabled,
+      variant: 'outline',
+      size: 'sm',
+      spacing: 0,
+      'aria-label': '场景',
+      onValueChange: (next) => {
+        const picked = RULE_SCENES.find((option) => next.includes(option.value) && option.value !== value)
+        if (picked !== undefined) onChange(picked.value)
+      }
+    },
+    RULE_SCENES.map((option) => h(ToggleGroupItem, { key: option.value, value: option.value }, option.label))
+  )
+}
+
+function RuleLevelSelect({ value, options, disabled, onChange }) {
+  const levels = Array.isArray(options?.levels) ? options.levels : EMPTY_RULE_OPTIONS.levels
+  const selected = value === '' ? 'none' : value
   return h(
     Select,
-    { value, disabled, onValueChange: (next) => onChange(String(next)) },
+    { value: selected, disabled, onValueChange: (next) => onChange(next === 'none' ? '' : String(next)) },
     h(
       SelectTrigger,
-      { id: 'kb-rule-scene', className: 'kb-rule-select', 'aria-label': '场景' },
-      h(SelectValue, null, selected.label)
+      { id: 'kb-rule-minLevel', className: 'kb-rule-select', 'aria-label': '最低权限等级' },
+      h(
+        SelectValue,
+        null,
+        value === ''
+          ? '不限'
+          : levels.find((level) => String(level.value) === String(value))?.label ?? `${value} 级`
+      )
     ),
     h(
       SelectContent,
       null,
-      RULE_SCENES.map((option) => h(SelectItem, { key: option.value, value: option.value }, option.label))
+      h(SelectItem, { value: 'none' }, '不限'),
+      levels.map((level) =>
+        h(SelectItem, { key: String(level.value), value: String(level.value) }, level.label)
+      )
+    )
+  )
+}
+
+/**
+ * 可搜索 + 可手输：ui-kit Input 加原生 datalist（value=ID，label 带名称）。
+ * 目录为空时仍可输入任意 ID，留空表示不限。
+ */
+function RulePicker({ id, value, options, placeholder, disabled, onChange }) {
+  const listId = `${id}-options`
+  return h(
+    'div',
+    { className: 'kb-rule-picker' },
+    h(Input, {
+      id,
+      type: 'text',
+      value: value ?? '',
+      placeholder,
+      disabled,
+      autoComplete: 'off',
+      list: listId,
+      'aria-label': placeholder,
+      onChange: (event) => onChange(event.target.value)
+    }),
+    h(
+      'datalist',
+      { id: listId },
+      (Array.isArray(options) ? options : []).map((item) => {
+        const raw = String(item.id)
+        const name = typeof item.name === 'string' ? item.name.trim() : ''
+        return h('option', {
+          key: `${item.platform ?? ''}\u0000${raw}`,
+          value: raw,
+          label: name === '' ? raw : `${name} · ${raw}`
+        })
+      })
+    )
+  )
+}
+
+const RULE_PLATFORM_NONE = '__platform_none__'
+const RULE_PLATFORM_MANUAL = '__platform_manual__'
+
+/** 平台优先从已知目录里选；选「其他平台」后回到 Input 手输，自定义值也保持可编辑。 */
+function RulePlatformSelect({ value, options, disabled, onChange }) {
+  const platforms = (Array.isArray(options) ? options : []).map((item) => String(item.id))
+  const known = value !== '' && platforms.includes(value)
+  const custom = value !== '' && !known
+  const [manual, setManual] = useState(custom)
+  // 自定义值始终可编辑；已进入已知目录的值优先回到下拉项。
+  const showManual = !known && (manual || custom)
+  const selected = showManual ? RULE_PLATFORM_MANUAL : value === '' ? RULE_PLATFORM_NONE : value
+  return h(
+    'div',
+    { className: 'kb-rule-picker' },
+    h(
+      Select,
+      {
+        value: selected,
+        disabled,
+        onValueChange: (next) => {
+          const picked = String(next)
+          if (picked === RULE_PLATFORM_MANUAL) {
+            setManual(true)
+            if (!custom) onChange('')
+            return
+          }
+          setManual(false)
+          onChange(picked === RULE_PLATFORM_NONE ? '' : picked)
+        }
+      },
+      h(
+        SelectTrigger,
+        { id: 'kb-rule-platform', className: 'kb-rule-select', 'aria-label': '平台' },
+        h(SelectValue, null, showManual ? '其他平台（手动输入）' : value === '' ? '不限' : value)
+      ),
+      h(
+        SelectContent,
+        null,
+        h(SelectItem, { value: RULE_PLATFORM_NONE }, '不限'),
+        platforms.map((platform) => h(SelectItem, { key: platform, value: platform }, platform)),
+        h(SelectItem, { value: RULE_PLATFORM_MANUAL }, '其他平台（手动输入）')
+      )
+    ),
+    showManual
+      ? h(Input, {
+          id: 'kb-rule-platform-manual',
+          type: 'text',
+          value: value ?? '',
+          placeholder: '输入平台名，例如 onebot',
+          disabled,
+          autoComplete: 'off',
+          'aria-label': '自定义平台',
+          onChange: (event) => onChange(event.target.value)
+        })
+      : null
+  )
+}
+
+const RULE_DEFAULT_GLOBAL = '__default_global__'
+
+function RulePermissionMatrix({ draft, options, disabled, onChange }) {
+  // 目录中的库 + 草稿已引用但目录缺失的 ID，保证旧规则里的库仍可逐项调整。
+  const rows = ruleKbMatrixRows(options?.kbs, draft)
+  const columns = [
+    { key: 'readableKbs', label: '可读' },
+    { key: 'writableKbs', label: '可写' },
+    { key: 'manageableKbs', label: '可管理' }
+  ]
+  const wildcardOf = (key) => parseSpecText(draft[key]).includes(WILDCARD)
+  const currentDefault = draft.defaultKb ?? ''
+  return h(
+    'div',
+    { className: 'kb-rule-matrix' + (disabled ? ' kb-rule-matrix-disabled' : '') },
+    h(
+      'div',
+      { className: 'kb-rule-matrix-global' },
+      h('span', { className: 'kb-rule-matrix-title' }, '全部知识库 (*)'),
+      columns.map((column) =>
+        h(
+          'label',
+          { key: column.key, className: 'kb-rule-check' },
+          h(Checkbox, {
+            checked: wildcardOf(column.key),
+            disabled,
+            'aria-label': `${column.label}全部`,
+            onCheckedChange: (next) => onChange(column.key, setSpecWildcard(draft[column.key], next === true))
+          }),
+          h('span', null, column.label)
+        )
+      )
+    ),
+    rows.length === 0
+      ? h('p', { className: 'kb-muted-text' }, '引擎离线或暂无知识库；可在下方手动填写 ID。')
+      : null,
+    h(
+      RadioGroup,
+      {
+        className: 'kb-rule-matrix-body',
+        value: currentDefault === '' ? RULE_DEFAULT_GLOBAL : currentDefault,
+        disabled,
+        onValueChange: (next) => onChange('defaultKb', next === RULE_DEFAULT_GLOBAL ? '' : String(next))
+      },
+      rows.length === 0
+        ? null
+        : h(
+            'div',
+            { className: 'kb-rule-matrix-row kb-rule-matrix-head' },
+            h('span', null, '知识库'),
+            columns.map((column) => h('span', { key: column.key }, column.label)),
+            h('span', null, '默认')
+          ),
+      rows.map((kb) =>
+        h(
+          'div',
+          { key: kb.id, className: 'kb-rule-matrix-row' },
+          h(
+            'span',
+            { className: 'kb-rule-matrix-kb', title: kb.id },
+            h('span', { className: 'kb-rule-matrix-name' }, kb.known ? kb.name || kb.id : '（目录外知识库）'),
+            h('code', { className: 'kb-rule-matrix-id' }, kb.id)
+          ),
+          columns.map((column) => {
+            const wildcard = wildcardOf(column.key)
+            return h(
+              'label',
+              { key: column.key, className: 'kb-rule-check' },
+              h(Checkbox, {
+                checked: wildcard || specHasValue(draft[column.key], kb.id),
+                disabled: disabled || wildcard,
+                'aria-label': `${column.label} ${kb.id}`,
+                onCheckedChange: (next) =>
+                  onChange(column.key, toggleSpecValue(draft[column.key], kb.id, next === true))
+              })
+            )
+          }),
+          h(
+            'span',
+            { className: 'kb-rule-matrix-cell' },
+            h(RadioGroupItem, { value: kb.id, 'aria-label': `默认知识库 ${kb.name || kb.id}` })
+          )
+        )
+      ),
+      h(
+        'div',
+        { className: 'kb-rule-matrix-row kb-rule-matrix-default-row' },
+        h('span', { className: 'kb-rule-matrix-default-label' }, '默认知识库沿用全局默认'),
+        h(
+          'span',
+          { className: 'kb-rule-matrix-cell' },
+          h(RadioGroupItem, { value: RULE_DEFAULT_GLOBAL, 'aria-label': '默认知识库沿用全局默认' })
+        )
+      )
+    ),
+    h(
+      'details',
+      { className: 'kb-rule-advanced' },
+      h('summary', null, '自定义知识库 ID（兜底）'),
+      columns.map((column) =>
+        h(
+          RuleField,
+          { key: column.key, id: `kb-rule-${column.key}`, label: column.label },
+          h(RuleInput, {
+            id: `kb-rule-${column.key}`,
+            value: draft[column.key] ?? '',
+            placeholder: '逗号分隔；* 表示全部',
+            disabled,
+            onChange: (next) => onChange(column.key, next)
+          })
+        )
+      ),
+      h(
+        RuleField,
+        { id: 'kb-rule-defaultKb', label: '默认知识库 ID / 名称' },
+        h(RuleInput, {
+          id: 'kb-rule-defaultKb',
+          value: draft.defaultKb ?? '',
+          placeholder: '留空使用全局默认',
+          disabled,
+          onChange: (next) => onChange('defaultKb', next)
+        })
+      )
     )
   )
 }
@@ -2418,6 +2806,7 @@ export function RuleEditor({
   errors = {},
   formError = '',
   saving = false,
+  options = EMPTY_RULE_OPTIONS,
   onChange,
   onClose,
   onSubmit
@@ -2425,19 +2814,20 @@ export function RuleEditor({
   const change = (key) => (value) => {
     if (typeof onChange === 'function') onChange(key, value)
   }
-  const field = (key, label, options = {}) =>
-    h(
-      RuleField,
-      { id: `kb-rule-${key}`, label, error: errors[key], hint: options.hint },
-      h(RuleInput, {
-        id: `kb-rule-${key}`,
-        value: draft[key] ?? '',
-        placeholder: options.placeholder,
-        type: options.type,
-        disabled: saving,
-        onChange: change(key)
-      })
-    )
+  const scene = draft.scene ?? 'all'
+  const platforms = (Array.isArray(options?.platforms) ? options.platforms : []).map((platform) => ({
+    id: String(platform),
+    name: String(platform)
+  }))
+  // 未选平台时展示全部候选；选了平台才按平台收窄。
+  const byPlatform = (items) =>
+    draft.platform === ''
+      ? items
+      : items.filter(
+          (item) => item?.platform === undefined || item.platform === '' || item.platform === draft.platform
+        )
+  const guilds = byPlatform(Array.isArray(options?.guilds) ? options.guilds : [])
+  const users = byPlatform(Array.isArray(options?.users) ? options.users : [])
   return h(
     Dialog,
     {
@@ -2448,7 +2838,7 @@ export function RuleEditor({
     },
     h(
       DialogContent,
-      { className: 'kb-rule-dialog' },
+      { className: 'kb-rule-dialog kb-rule-dialog-wide' },
       h(
         DialogHeader,
         null,
@@ -2456,7 +2846,7 @@ export function RuleEditor({
         h(
           DialogDescription,
           null,
-          '场景「私聊」保存为后端 direct；知识库可填 ID 或名称，多个用逗号分隔，* 表示全部。保存后以实时规则为准。'
+          '能选的都不用手填；需要离线对象时仍可直接输入 ID。私聊保存为后端 direct，保存后以实时规则为准。'
         )
       ),
       formError !== '' ? errorAlert(formError, '保存失败') : null,
@@ -2469,17 +2859,72 @@ export function RuleEditor({
           h(
             RuleField,
             { id: 'kb-rule-scene', label: '场景' },
-            h(RuleSceneSelect, { value: draft.scene, disabled: saving, onChange: change('scene') })
+            h(RuleSceneToggle, {
+              value: scene,
+              disabled: saving,
+              onChange: (next) => {
+                change('scene')(next)
+                if (next === 'private' && (draft.guildId ?? '') !== '') change('guildId')('')
+              }
+            })
           ),
-          field('platform', '平台', { placeholder: '例如 onebot；留空为不限' }),
-          field('guildId', '群 ID', { placeholder: '留空为不限' }),
-          field('userId', '用户 ID', { placeholder: '留空为不限' }),
-          field('minLevel', '最低权限等级', { type: 'number', placeholder: '0-5；留空为不限' }),
-          field('defaultKb', '默认知识库', { placeholder: '知识库 ID 或名称；留空用全局默认' })
+          h(
+            RuleField,
+            { id: 'kb-rule-minLevel', label: '最低权限等级', error: errors.minLevel },
+            h(RuleLevelSelect, {
+              value: draft.minLevel ?? '',
+              options,
+              disabled: saving,
+              onChange: change('minLevel')
+            })
+          ),
+          h(
+            RuleField,
+            { id: 'kb-rule-platform', label: '平台', error: errors.platform },
+            h(RulePlatformSelect, {
+              value: draft.platform ?? '',
+              options: platforms,
+              disabled: saving,
+              onChange: change('platform')
+            })
+          ),
+          scene !== 'private'
+            ? h(
+                RuleField,
+                { id: 'kb-rule-guildId', label: '群', error: errors.guildId },
+                h(RulePicker, {
+                  id: 'kb-rule-guildId',
+                  value: draft.guildId ?? '',
+                  options: guilds,
+                  placeholder: '不限；搜索群名称或直接输入群 ID',
+                  disabled: saving,
+                  onChange: change('guildId')
+                })
+              )
+            : null,
+          h(
+            RuleField,
+            { id: 'kb-rule-userId', label: '用户', error: errors.userId },
+            h(RulePicker, {
+              id: 'kb-rule-userId',
+              value: draft.userId ?? '',
+              options: users,
+              placeholder: '不限；搜索昵称或直接输入用户 ID',
+              disabled: saving,
+              onChange: change('userId')
+            })
+          )
         ),
-        field('readableKbs', '可读知识库', { placeholder: '逗号分隔；* 表示全部' }),
-        field('writableKbs', '可写知识库', { placeholder: '逗号分隔；* 表示全部' }),
-        field('manageableKbs', '可管理知识库', { placeholder: '逗号分隔；* 表示全部' })
+        h(
+          RuleField,
+          { id: 'kb-rule-permissions', label: '知识库权限', error: errors.readableKbs || errors.writableKbs || errors.manageableKbs },
+          h(RulePermissionMatrix, {
+            draft,
+            options,
+            disabled: saving,
+            onChange: (key, value) => change(key)(value)
+          })
+        )
       ),
       h(
         DialogFooter,
@@ -2499,8 +2944,10 @@ export function RulesTab({ snapshot }) {
   const [formError, setFormError] = useState('')
   const [saving, setSaving] = useState(false)
   const [confirmTarget, setConfirmTarget] = useState(null)
+  const [ruleOptions, setRuleOptions] = useState(EMPTY_RULE_OPTIONS)
   // React 的 setState 不是同步生效的；用 ref 拦住同一帧内的重复提交。
   const savingRef = useRef(false)
+  const optionsRequestedRef = useRef(false)
   const rules = rulesOf(snapshot)
   const live = snapshot?.status ?? 'loading'
   const report = rulesReport(rules, query, scene)
@@ -2513,6 +2960,30 @@ export function RulesTab({ snapshot }) {
   const broken = live === 'missing' || live === 'error' || live === 'offline'
   const ready = !broken && live !== 'loading'
   const busy = saving
+
+  // 候选目录只用于选择题供数；ready 后只请求一次，失败保持空数组，手动输入始终可用。
+  useEffect(() => {
+    if (!ready || optionsRequestedRef.current) return undefined
+    optionsRequestedRef.current = true
+    let current = true
+    callAction('kb.ruleOptions', {})
+      .then((response) => {
+        const options = response?.options ?? response
+        if (current && options !== null && typeof options === 'object') {
+          setRuleOptions({
+            platforms: Array.isArray(options.platforms) ? options.platforms : [],
+            guilds: Array.isArray(options.guilds) ? options.guilds : [],
+            users: Array.isArray(options.users) ? options.users : [],
+            kbs: Array.isArray(options.kbs) ? options.kbs : [],
+            levels: Array.isArray(options.levels) && options.levels.length > 0 ? options.levels : EMPTY_RULE_OPTIONS.levels
+          })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      current = false
+    }
+  }, [ready])
 
   // 写入只走 kb.saveRules；保存前重读实时规则，列表与顺序永远以 live 为准。
   const persist = async (nextRules, message) => {
@@ -2730,6 +3201,7 @@ export function RulesTab({ snapshot }) {
           errors,
           formError,
           saving,
+          options: ruleOptions,
           onChange: updateDraft,
           onClose: closeEditor,
           onSubmit: submitEditor

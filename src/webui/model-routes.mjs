@@ -28,7 +28,7 @@ const VALUE_DEPTH_MAX = 8
 const VALUE_NODES_MAX = 2000
 const VALUE_ARRAY_MAX = 200
 
-const IMPORT_ROLES = new Set(['embedding', 'vlm'])
+const IMPORT_ROLES = new Set(['embedding', 'chat', 'vlm', 'rerank'])
 const CONFLICT_CODES = new Set(['CONFLICT', 'ALREADY_EXISTS', 'DUPLICATE', 'MODEL_EXISTS', 'EXISTS'])
 const VALIDATION_CODES = new Set([
   'INVALID_ARGUMENT',
@@ -123,6 +123,8 @@ function sanitizeModelEntry(entry) {
   if (isNonEmptyString(entry.modelId)) out.modelId = clip(entry.modelId, ID_MAX)
   if (isNonEmptyString(entry.type)) out.type = clip(entry.type, CAPABILITY_MAX)
   if (isNonEmptyString(entry.baseUrl)) out.baseUrl = clip(entry.baseUrl, URL_MAX)
+  if (entry.supportsVision === true) out.supportsVision = true
+  if (isNonEmptyString(entry.protocolHint)) out.protocolHint = clip(entry.protocolHint, CAPABILITY_MAX)
   if (typeof entry.dimension === 'number' && Number.isSafeInteger(entry.dimension) && entry.dimension > 0) {
     out.dimension = entry.dimension
   }
@@ -288,7 +290,7 @@ function validateImport(body) {
     throw new ModelRouteError('INVALID_ARGUMENT', '请求体必须是 JSON 对象')
   }
   if (typeof body.role !== 'string' || !IMPORT_ROLES.has(body.role)) {
-    throw new ModelRouteError('INVALID_ARGUMENT', 'role 必须是 embedding 或 vlm')
+    throw new ModelRouteError('INVALID_ARGUMENT', 'role 必须是 embedding、chat、vlm 或 rerank')
   }
   return {
     role: body.role,
@@ -320,7 +322,7 @@ function disposeOf(handle) {
  * @param {string} [options.prefix='/kb-admin']
  * @param {(ctx: object, req: object) => boolean | Promise<boolean>} options.authorize
  * @param {() => unknown | Promise<unknown>} options.listModels
- * @param {(input: { role: 'embedding' | 'vlm', providerId: string, modelId: string }) => unknown | Promise<unknown>} options.importModel
+ * @param {(input: { role: 'embedding' | 'chat' | 'vlm' | 'rerank', providerId: string, modelId: string }) => unknown | Promise<unknown>} options.importModel
  * @param {() => unknown | Promise<unknown>} [options.listWeKnoraModels]
  * @param {object} [options.logger]
  * @returns {() => void} dispose
