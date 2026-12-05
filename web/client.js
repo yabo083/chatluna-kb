@@ -1,0 +1,3106 @@
+// chatluna-kb WebUI 页面：知识库 / 权限与路由 / 引擎状态，外加安装向导。
+//
+// 纯浏览器 ESM：import map 直接提供 react、react-router、@chatluna/ui-client/client 与
+// @chatluna/ui-kit，无需构建。页面只消费三个 live state（kb.status、kb.rules、
+// kb.install）与既有 actions；安装向导在引擎未安装且未运行时接管「知识库」tab。
+// 除离线包上传（原生 fetch，原始字节流 + x-sha256）外不直接请求后端、不读凭据。
+//
+// 组件与样式：所有可交互控件来自 @chatluna/ui-kit；仅有的自定义排版集中在
+// web/client.css 的语义化 .kb-* 类里，只消费主题令牌，不写 Tailwind 任意值。
+//
+// 高度策略：路由出口给满高，本页 .kb-tabs 撑满；除固定顶栏外全部留给
+// iframe/滚动区；知识库 tab 的 iframe 必须撑满，否则 WeKnora 前端会按内容高度
+// 折叠成一条。
+import { createElement as h, useCallback, useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router'
+import { apiErrorMessage, callAction, resolveIcon, toast, useIcons, useLive } from '@chatluna/ui-client/client'
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+  CodeValue,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  CopyButton,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  EmptyState,
+  Facts,
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+  FilterChips,
+  Input,
+  PageHeader,
+  Progress,
+  SearchBox,
+  Section,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Skeleton,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  matchesQuery
+} from '@chatluna/ui-kit'
+
+/** 同源反代入口；embed=chatluna 让精简前端去壳并接受主题消息。 */
+const KB_FRAME_SRC = '/kb-proxy/platform/knowledge-bases?embed=chatluna'
+/** 主题协议：宿主单向下发（iframe 回执只认 READY，主题消息一律忽略）。 */
+const THEME_MESSAGE = 'chatluna-kb:theme'
+/** iframe 挂载完成后回执，父页据此补发一次主题令牌（onLoad 可能早于子页监听）。 */
+const READY_MESSAGE = 'chatluna-kb:ready'
+/**
+ * 传给 iframe 的主题令牌白名单。值只用于 CSS 自定义属性，长度硬性截断在
+ * 200 字符以内，避免把整段样式表或超长变量值塞进 postMessage。
+ * 与 WeKnora 端 useChatlunaEmbed.ts 的 THEME_TOKEN_KEYS 保持一致。
+ */
+const THEME_TOKEN_KEYS = [
+  '--background',
+  '--foreground',
+  '--card',
+  '--muted',
+  '--muted-foreground',
+  '--primary',
+  '--primary-foreground',
+  '--border',
+  '--input',
+  '--ring',
+  '--destructive',
+  '--status-success',
+  '--status-warning',
+  '--radius'
+]
+const MAX_THEME_TOKEN_LENGTH = 200
+
+/** 读取当前根节点上已解析的主题令牌；超长或空值直接跳过。 */
+function readThemeTokens(win = typeof window !== 'undefined' ? window : undefined) {
+  const doc = win?.document
+  if (!doc || typeof win?.getComputedStyle !== 'function') return undefined
+  const style = win.getComputedStyle(doc.documentElement)
+  const tokens = {}
+  for (const key of THEME_TOKEN_KEYS) {
+    const value = style.getPropertyValue(key).trim()
+    if (!value || value.length > MAX_THEME_TOKEN_LENGTH) continue
+    tokens[key] = value
+  }
+  return Object.keys(tokens).length > 0 ? tokens : undefined
+}
+
+/** 离线包上传入口：服务端按 x-sha256 校验后落盘，客户端绝不 base64 或包进 JSON。 */
+const INSTALL_UPLOAD_URL = '/kb-admin/install/upload'
+
+const WIZARD_STEPS = [
+  { key: 'mode', label: '选择模式' },
+  { key: 'install', label: '安装引擎' },
+  { key: 'embedding', label: 'Embedding' },
+  { key: 'done', label: '完成' }
+]
+
+const INSTALL_STATE_LABELS = {
+  idle: '待开始',
+  queued: '排队中',
+  pending: '等待中',
+  downloading: '下载中',
+  verifying: '校验中',
+  extracting: '解压中',
+  installing: '安装中',
+  starting: '启动中',
+  installed: '已安装',
+  failed: '失败',
+  cancelled: '已取消',
+  canceled: '已取消'
+}
+
+const SETTLED_STATES = new Set(['', 'idle', 'installed', 'ready', 'complete', 'completed', 'done', 'failed', 'cancelled', 'canceled'])
+const INSTALLED_STATES = new Set(['installed', 'ready', 'complete', 'completed', 'done'])
+
+function isInstallActive(state) {
+  if (typeof state !== 'string') return false
+  const text = state.toLowerCase()
+  if (SETTLED_STATES.has(text)) return false
+  return (
+    text.includes('download') ||
+    text.includes('verif') ||
+    text.includes('extract') ||
+    text.includes('install') ||
+    text.includes('queue') ||
+    text.includes('progress') ||
+    text.includes('starting')
+  )
+}
+
+function installStateLabel(state) {
+  if (typeof state !== 'string' || state === '') return '—'
+  return INSTALL_STATE_LABELS[state.toLowerCase()] ?? state
+}
+
+const textOf = (value) => (typeof value === 'string' ? value.trim() : '')
+const finite = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
+
+/** `kb.install` 的形状由安装器决定；这里只做容错读取，不猜测字段的来源顺序。 */
+function viewInstall(snapshot, fallback) {
+  const raw = snapshot?.data
+  const root = raw !== null && typeof raw === 'object' ? raw : {}
+  const core = root.install !== null && typeof root.install === 'object' ? root.install : root
+  const source = fallback !== null && typeof fallback === 'object' ? fallback : {}
+  const pickEmbedding = (value) => (value !== null && typeof value === 'object' ? value : null)
+  const embeddingRaw =
+    pickEmbedding(root.embedding) ?? pickEmbedding(core.embedding) ?? pickEmbedding(source.embedding) ?? {}
+  const errorRaw = core.error ?? core.lastError ?? root.error ?? root.lastError
+  const state = textOf(core.state) || textOf(core.phase)
+  const received = finite(core.bytesReceived) ?? finite(core.received) ?? finite(core.bytes)
+  const total = finite(core.bytesTotal) ?? finite(core.totalBytes) ?? finite(core.total)
+  const explicit = finite(core.percent) ?? finite(core.progress)
+  const percent =
+    explicit !== undefined
+      ? Math.min(100, Math.max(0, explicit))
+      : total !== undefined && total > 0 && received !== undefined
+        ? Math.min(100, Math.max(0, (received / total) * 100))
+        : undefined
+  return {
+    live: snapshot?.status ?? 'loading',
+    state,
+    active: isInstallActive(state),
+    installed: core.installed === true || INSTALLED_STATES.has(state.toLowerCase()) || source.installed === true,
+    percent,
+    received,
+    total,
+    message: textOf(core.message),
+    error: typeof errorRaw === 'string' ? errorRaw : textOf(errorRaw?.message),
+    platform: core.platform ?? root.platform,
+    embedding: {
+      baseUrl: textOf(embeddingRaw.baseUrl) || textOf(root.embeddingBaseUrl),
+      model: textOf(embeddingRaw.model) || textOf(embeddingRaw.modelId) || textOf(root.embeddingModel),
+      dimension: finite(embeddingRaw.dimension),
+      apiKeyFile: textOf(embeddingRaw.apiKeyFile),
+      hasKey: embeddingRaw.apiKeyConfigured === true || textOf(embeddingRaw.apiKeyFile) !== ''
+    }
+  }
+}
+
+/** 隐藏密钥文件的具体路径：只保留文件名，其余打码。 */
+function maskPath(value) {
+  if (value === '') return ''
+  const parts = value.split(/[\\/]/).filter(Boolean)
+  const name = parts.length > 0 ? parts[parts.length - 1] : value
+  return `••••/${name}`
+}
+
+function detectSummary(data) {
+  const d = data !== null && typeof data === 'object' ? data : {}
+  const bits = []
+  for (const key of ['platform', 'os', 'arch', 'version', 'libc']) {
+    const value = textOf(d[key]) || (typeof d[key] === 'number' ? String(d[key]) : '')
+    if (value !== '') bits.push(value)
+  }
+  const bundle = textOf(d.key)
+  if (bundle !== '' && !bits.includes(bundle)) bits.push(bundle)
+  if (d.supported === false) bits.push('当前平台不受支持')
+  if (bits.length === 0 && typeof data === 'string') return data
+  return bits.join(' · ')
+}
+
+/** 向导只在托管模式且引擎确认未安装时出现；已安装但停止/离线交给「知识库引擎离线」卡片。 */
+function wizardVisible(status) {
+  if (status.live === 'loading' || status.live === 'offline') return false
+  if (status.live === 'missing' || status.live === 'error') return false
+  if (status.running === true) return false
+  if (status.managed !== true) return false
+  return status.installed === false
+}
+
+/** 非 ASCII 文件名不能直接进 HTTP 头；安全时原样发送，否则百分号编码。 */
+function headerFileName(name) {
+  return /^[\x20-\x7e]*$/.test(name) ? name : encodeURIComponent(name)
+}
+
+/** 浏览器端 SHA-256：仅离线包上传时调用，结果作为 x-sha256 头。 */
+async function sha256Hex(file) {
+  const subtle = typeof crypto !== 'undefined' ? crypto.subtle : undefined
+  if (!subtle || typeof subtle.digest !== 'function') {
+    throw new Error('当前浏览器不支持 WebCrypto，无法校验离线包')
+  }
+  const digest = await subtle.digest('SHA-256', await file.arrayBuffer())
+  let hex = ''
+  for (const byte of new Uint8Array(digest)) hex += byte.toString(16).padStart(2, '0')
+  return hex
+}
+
+// ---- 子页面路由 ------------------------------------------------------------
+// URL 单一真源是 ?tab=rules|engine（knowledge 省略参数）；旧路径 /kb/rules、
+// /kb/engine 只在首次挂载时作为兜底，之后一律以查询参数为准。
+const TABS = [
+  { key: 'knowledge', segment: 'knowledge' },
+  { key: 'rules', segment: 'rules' },
+  { key: 'engine', segment: 'engine' }
+]
+const TAB_KEYS = new Set(TABS.map((tab) => tab.key))
+
+function initialTab() {
+  if (typeof window === 'undefined') return 'knowledge'
+  // 路径可能是 /kb 或带挂载前缀的 /<ui>/kb；取最后一个 kb 段之后的值。
+  const parts = window.location.pathname.split('/').filter(Boolean)
+  const at = parts.lastIndexOf('kb')
+  const segment = at >= 0 ? parts[at + 1] : undefined
+  return TABS.find((tab) => tab.segment === segment)?.key ?? 'knowledge'
+}
+
+function tabFromParams(params) {
+  const raw = typeof params?.get === 'function' ? params.get('tab') : null
+  return TAB_KEYS.has(raw) ? raw : undefined
+}
+
+function isDark(win = typeof window !== 'undefined' ? window : undefined) {
+  const doc = win?.document ?? (typeof document !== 'undefined' ? document : undefined)
+  return doc?.documentElement?.classList?.contains('dark') === true
+}
+
+/**
+ * iframe 首帧色系提示：只在挂载时算一次（挂在 src 上）。
+ * 之后宿主切主题靠 postMessage 同步，绝不重载 iframe，避免 query 参数与消息互相打架。
+ */
+export function kbFrameSrc(win = typeof window !== 'undefined' ? window : undefined) {
+  return `${KB_FRAME_SRC}&theme=${isDark(win) ? 'dark' : 'light'}`
+}
+
+function uptimeSecondsOf(data) {
+  const ms = finite(data.uptimeMs)
+  if (ms !== undefined) return ms / 1000
+  const startedAt = finite(data.startedAt)
+  if (startedAt !== undefined && startedAt > 0) return Math.max(0, (Date.now() - startedAt) / 1000)
+  return finite(data.uptime)
+}
+
+export function viewStatus(snapshot) {
+  const value = snapshot?.data
+  const data = value !== null && typeof value === 'object' ? value : {}
+  const lastError =
+    (typeof data.lastError === 'string' && data.lastError) || (typeof data.error === 'string' && data.error) || ''
+  const unitCandidate = [data.unit, data.serviceUnit, data.serviceName, data.unitName].find(
+    (item) => typeof item === 'string' && item.trim() !== ''
+  )
+  return {
+    live: snapshot?.status ?? 'loading',
+    liveError: typeof snapshot?.error === 'string' ? snapshot.error : '',
+    mode: typeof data.mode === 'string' ? data.mode : '',
+    managed: data.managed !== false && data.mode !== 'external',
+    installed: typeof data.installed === 'boolean' ? data.installed : undefined,
+    running: data.running === true,
+    ready: data.ready === true || data.running === true,
+    unit: unitCandidate === undefined ? '' : unitCandidate.trim(),
+    pid: finite(data.pid),
+    port: finite(data.port),
+    baseUrl: typeof data.baseUrl === 'string' ? data.baseUrl : '',
+    health: data.health ?? data.healthy,
+    uptime: uptimeSecondsOf(data),
+    restarts: finite(data.restarts),
+    rss: finite(data.rssBytes) ?? finite(data.rss) ?? finite(data.memoryBytes),
+    lastError,
+    // 引擎不可达时后端把 KB_ENGINE_UNAVAILABLE 写进 lastError；据此切到离线卡片。
+    engineOffline:
+      (data.error?.code === 'KB_ENGINE_UNAVAILABLE' || /KB_ENGINE_UNAVAILABLE|知识库引擎离线/.test(lastError)) &&
+      data.running !== true,
+    logs: Array.isArray(data.logs) ? data.logs.filter((line) => typeof line === 'string') : [],
+    logLines: finite(data.logLines)
+  }
+}
+
+function modeLabel(mode) {
+  if (mode === 'managed-lite') return '托管 Lite 引擎'
+  if (mode === 'systemd') return '独立 systemd 服务'
+  if (mode === 'external') return '外部 WeKnora'
+  return mode || '未知'
+}
+
+function formatBytes(value) {
+  if (value === undefined) return '—'
+  if (value < 1024) return `${value} B`
+  const mb = value / 1024 / 1024
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(1)} MB`
+}
+
+function formatUptime(seconds) {
+  if (seconds === undefined) return '—'
+  const total = Math.max(0, Math.round(seconds))
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  if (days > 0) return `${days} 天 ${hours} 小时`
+  if (hours > 0) return `${hours} 小时 ${minutes} 分`
+  if (minutes > 0) return `${minutes} 分钟`
+  return `${total} 秒`
+}
+
+function formatHealth(health) {
+  if (health === undefined || health === null) return '—'
+  if (typeof health === 'boolean') return health ? '正常' : '异常'
+  if (typeof health === 'string') return health
+  if (typeof health === 'object' && health.ok === true) return '正常'
+  return '异常'
+}
+
+function rulesOf(snapshot) {
+  const value = snapshot?.data
+  if (Array.isArray(value)) return value
+  if (value !== null && typeof value === 'object' && Array.isArray(value.rules)) return value.rules
+  return []
+}
+
+// ---- 规则视图模型（纯函数，测试直接覆盖） ---------------------------------
+
+const WILDCARD = '*'
+const SCENE_LABELS = { all: '所有场景', private: '私聊', group: '群聊' }
+
+/** 归一化 readableKbs 等 spec：去空、去重；'*' 直接收敛成通配。 */
+function specList(value) {
+  if (value === null || value === undefined) return []
+  const raw = Array.isArray(value) ? value : [value]
+  const out = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (item === null || item === undefined) continue
+    const text = String(item).trim()
+    if (text === '') continue
+    if (text === WILDCARD) return [WILDCARD]
+    const key = text.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(text)
+  }
+  return out
+}
+
+function specText(list) {
+  if (list.length === 0) return '无'
+  if (list[0] === WILDCARD) return '全部'
+  return list.length === 1 ? list[0] : `${list.length} 个库`
+}
+
+/** 规则场景归一到 private/group/all；后端实际值是 direct/group/all。 */
+function sceneOf(value) {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (text === 'group' || text === 'guild') return 'group'
+  if (text === 'private' || text === 'direct' || text === 'dm') return 'private'
+  return 'all'
+}
+
+/** 通配符没有信息量：一律折叠成 null，由上层隐藏而不是渲染成 '*'. */
+function matchId(value) {
+  if (value === null || value === undefined) return null
+  const text = String(value).trim()
+  return text === '' || text === WILDCARD ? null : text
+}
+
+/**
+ * 单条规则的展示模型：隐藏通配符、翻译场景、汇总读/写/管权限。
+ * @param {unknown} rule
+ * @param {number} index
+ */
+export function ruleView(rule, index = 0) {
+  const source = rule !== null && typeof rule === 'object' ? rule : {}
+  const match = source.match !== null && typeof source.match === 'object' ? source.match : {}
+  const scene = sceneOf(match.scene)
+  const platform = matchId(match.platform)
+  const guildId = matchId(match.guildId)
+  const userId = matchId(match.userId)
+  const minLevel = finite(match.minLevel)
+  const hasLevel = minLevel !== undefined && minLevel > 0
+  const defaultKbRaw = typeof source.defaultKb === 'string' ? source.defaultKb.trim() : ''
+  const defaultKb = defaultKbRaw === '' || defaultKbRaw === WILDCARD ? null : defaultKbRaw
+  const readable = specList(source.readableKbs)
+  const writable = specList(source.writableKbs)
+  const manageable = specList(source.manageableKbs)
+  const id = typeof source.id === 'string' && source.id.trim() !== '' ? source.id.trim() : ''
+  const isCatchAll = platform === null && guildId === null && userId === null && !hasLevel
+  const searchText = [
+    SCENE_LABELS[scene],
+    platform,
+    guildId,
+    userId,
+    hasLevel ? `lv ${minLevel}` : '',
+    defaultKb,
+    ...readable,
+    ...writable,
+    ...manageable
+  ]
+    .filter((value) => value !== null && value !== undefined && value !== '')
+    .join('\n')
+  return {
+    key: id !== '' ? id : `rule-${index}`,
+    id,
+    index,
+    ordinal: `#${index + 1}`,
+    scene,
+    sceneLabel: SCENE_LABELS[scene],
+    platform,
+    guildId,
+    userId,
+    minLevel,
+    hasLevel,
+    isCatchAll,
+    defaultKb,
+    readable,
+    writable,
+    manageable,
+    readText: specText(readable),
+    writeText: specText(writable),
+    manageText: specText(manageable),
+    searchText
+  }
+}
+
+/**
+ * 规则列表的查询/筛选结果：counts 始终基于搜索命中的集合，行再按场景收窄。
+ * @param {unknown} rules
+ * @param {string} query
+ * @param {'all'|'private'|'group'} scene
+ */
+export function rulesReport(rules, query = '', scene = 'all') {
+  const views = Array.isArray(rules) ? rules.map((rule, index) => ruleView(rule, index)) : []
+  const text = typeof query === 'string' ? query.trim() : ''
+  const matched = text === '' ? views : views.filter((view) => matchesQuery(query, view.searchText))
+  const counts = { all: matched.length, private: 0, group: 0, any: 0 }
+  for (const view of matched) {
+    if (view.scene === 'private') counts.private += 1
+    else if (view.scene === 'group') counts.group += 1
+    else counts.any += 1
+  }
+  // 'any' 只看通配（scene=all）规则；'all' 才是不过滤。
+  const rows =
+    scene === 'private' || scene === 'group'
+      ? matched.filter((view) => view.scene === scene)
+      : scene === 'any'
+        ? matched.filter((view) => view.scene === 'all')
+        : matched
+  return { views, matched, counts, rows }
+}
+
+// ---- 规则编辑（纯函数，测试直接覆盖） -------------------------------------
+
+/** 表单可选的三种场景；'private' 序列化为后端的 'direct'。 */
+export const RULE_SCENES = [
+  { value: 'all', label: '所有场景' },
+  { value: 'private', label: '私聊' },
+  { value: 'group', label: '群聊' }
+]
+const RULE_LEVEL_MAX = 5
+
+/** 新建规则的空白草稿：默认兜底规则（all + 无匹配条件）。 */
+export function emptyRuleDraft() {
+  return {
+    id: '',
+    scene: 'all',
+    platform: '',
+    guildId: '',
+    userId: '',
+    minLevel: '',
+    defaultKb: '',
+    readableKbs: '',
+    writableKbs: '',
+    manageableKbs: ''
+  }
+}
+
+/** 已有规则 → 表单草稿；复用 ruleView，保证列表展示与编辑内容一致。 */
+export function draftFromRule(rule, index = 0) {
+  const view = ruleView(rule, index)
+  return {
+    id: view.id,
+    scene: view.scene,
+    platform: view.platform ?? '',
+    guildId: view.guildId ?? '',
+    userId: view.userId ?? '',
+    minLevel: view.hasLevel ? String(view.minLevel) : '',
+    defaultKb: view.defaultKb ?? '',
+    readableKbs: view.readable.join(', '),
+    writableKbs: view.writable.join(', '),
+    manageableKbs: view.manageable.join(', ')
+  }
+}
+
+/** 逗号/换行/分号分隔的知识库列表 → 归一化 spec；任一项为 '*' 时整组收敛。 */
+export function parseSpecText(value) {
+  if (value === null || value === undefined) return []
+  const raw = Array.isArray(value) ? value : String(value).split(/[\n,;，；]+/)
+  return specList(raw)
+}
+
+const draftText = (value) => (typeof value === 'string' ? value.trim() : '')
+
+/** 字段级校验；只报告错误，绝不静默改写用户输入。 */
+export function validateRuleDraft(draft) {
+  const source = draft !== null && typeof draft === 'object' ? draft : {}
+  const errors = {}
+  const levelText = draftText(source.minLevel)
+  if (levelText !== '') {
+    const level = Number(levelText)
+    if (!Number.isInteger(level) || level < 0 || level > RULE_LEVEL_MAX) {
+      errors.minLevel = `最低权限等级必须是 0-${RULE_LEVEL_MAX} 的整数`
+    }
+  }
+  const limits = { platform: 64, guildId: 128, userId: 128, defaultKb: 128 }
+  for (const [field, max] of Object.entries(limits)) {
+    if (draftText(source[field]).length > max) errors[field] = `最多 ${max} 个字符`
+  }
+  for (const field of ['readableKbs', 'writableKbs', 'manageableKbs']) {
+    const list = parseSpecText(source[field])
+    if (list.length > 100) errors[field] = '最多引用 100 个知识库'
+  }
+  return { ok: Object.keys(errors).length === 0, errors }
+}
+
+/** 生成不与现有规则冲突的稳定 ID；同一个 seed 下每次结果一致。 */
+export function newRuleId(rules, seed = Date.now().toString(36)) {
+  const used = new Set()
+  for (const rule of Array.isArray(rules) ? rules : []) {
+    const id = draftText(rule?.id)
+    if (id !== '') used.add(id)
+  }
+  const base = `rule-${seed}`
+  if (!used.has(base)) return base
+  let suffix = 2
+  while (used.has(`${base}-${suffix}`)) suffix += 1
+  return `${base}-${suffix}`
+}
+
+/**
+ * 草稿 → 后端规则对象。
+ * - scene: 'private' 必须写成 'direct'（scope 只认 direct/group/all）。
+ * - 编辑已有规则时传 existing，保留表单未覆盖的字段（例如 isOwner）。
+ * - 不在表单里的通配符 '*' 等同「不限」，直接省略该匹配条件。
+ * - 三个库列表始终写出（空数组表示显式无权限），避免回退到 publicKbs 造成意外放开。
+ */
+export function serializeRuleDraft(draft, options = {}) {
+  const source = draft !== null && typeof draft === 'object' ? draft : {}
+  if (options.validated !== true) {
+    const check = validateRuleDraft(source)
+    if (!check.ok) throw new Error(Object.values(check.errors)[0] ?? '规则不合法')
+  }
+  const existing = options.existing !== null && typeof options.existing === 'object' ? options.existing : null
+  const rule = existing !== null ? { ...existing } : {}
+  const id = draftText(source.id) !== '' ? draftText(source.id) : draftText(options.id)
+  if (id !== '') rule.id = id
+
+  const match = {}
+  const scene = sceneOf(source.scene)
+  match.scene = scene === 'private' ? 'direct' : scene === 'group' ? 'group' : 'all'
+  const platform = draftText(source.platform)
+  if (platform !== '' && platform !== WILDCARD) match.platform = platform
+  const guildId = draftText(source.guildId)
+  if (guildId !== '' && guildId !== WILDCARD) match.guildId = guildId
+  const userId = draftText(source.userId)
+  if (userId !== '' && userId !== WILDCARD) match.userId = userId
+  const levelText = draftText(source.minLevel)
+  if (levelText !== '') {
+    const level = Number(levelText)
+    if (level > 0) match.minLevel = level
+  }
+  rule.match = match
+
+  const defaultKb = draftText(source.defaultKb)
+  if (defaultKb !== '' && defaultKb !== WILDCARD) rule.defaultKb = defaultKb
+  else delete rule.defaultKb
+  rule.readableKbs = parseSpecText(source.readableKbs)
+  rule.writableKbs = parseSpecText(source.writableKbs)
+  rule.manageableKbs = parseSpecText(source.manageableKbs)
+  return rule
+}
+
+function ruleList(rules) {
+  return Array.isArray(rules) ? rules : []
+}
+
+/** 新增规则：追加到末尾（同分时后置规则覆盖前置）。 */
+export function addRule(rules, rule) {
+  return [...ruleList(rules), rule]
+}
+
+/** 按位置替换；索引越界时原样返回副本，绝不静默追加。 */
+export function updateRule(rules, index, rule) {
+  const list = ruleList(rules)
+  if (!Number.isInteger(index) || index < 0 || index >= list.length) return list.slice()
+  const next = list.slice()
+  next[index] = rule
+  return next
+}
+
+/** 按位置删除；索引越界时原样返回副本。 */
+export function deleteRule(rules, index) {
+  const list = ruleList(rules)
+  if (!Number.isInteger(index) || index < 0 || index >= list.length) return list.slice()
+  return list.filter((_rule, at) => at !== index)
+}
+
+/** 调整优先级：delta=-1 上移、+1 下移；越界或非整数位移时原样返回副本。 */
+export function moveRule(rules, index, delta) {
+  const list = ruleList(rules)
+  const step = Number.isInteger(delta) ? delta : 0
+  const target = index + step
+  if (
+    step === 0 ||
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= list.length ||
+    target < 0 ||
+    target >= list.length
+  ) {
+    return list.slice()
+  }
+  const next = list.slice()
+  const [item] = next.splice(index, 1)
+  next.splice(target, 0, item)
+  return next
+}
+
+function sameRuleOrder(left, right) {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) if (left[i] !== right[i]) return false
+  return true
+}
+
+/**
+ * 把表单草稿合入当前实时规则数组（保存前调用，绝不使用打开编辑器时的快照）。
+ * - 编辑：先按 draft.id 重新定位；找不到再回退打开时的 index；仍找不到则追加。
+ * - 新增：追加到末尾。
+ * @returns {{ok: true, rules: object[], rule: object, index: number} | {ok: false, errors: Record<string, string>}}
+ */
+export function applyRuleDraft(rules, draft, mode = 'create', index = -1) {
+  const check = validateRuleDraft(draft)
+  if (!check.ok) return { ok: false, errors: check.errors }
+  const live = ruleList(rules)
+  const source = draft !== null && typeof draft === 'object' ? draft : {}
+  const id = draftText(source.id) !== '' ? draftText(source.id) : newRuleId(live)
+  const found = mode === 'edit' ? live.findIndex((item) => draftText(item?.id) === id) : -1
+  const at =
+    found >= 0
+      ? found
+      : mode === 'edit' && Number.isInteger(index) && index >= 0 && index < live.length
+        ? index
+        : -1
+  const existing = at >= 0 ? live[at] : undefined
+  const rule = serializeRuleDraft(source, { id, existing, validated: true })
+  return {
+    ok: true,
+    rules: at >= 0 ? updateRule(live, at, rule) : addRule(live, rule),
+    rule,
+    index: at
+  }
+}
+
+// ---- 通用小部件 -----------------------------------------------------------
+
+/** Tabler 图标统一入口：不写内联 SVG，不硬编码 emoji。 */
+function UiIcon({ name, className = 'kb-icon' }) {
+  useIcons()
+  const Comp = resolveIcon(name)
+  return Comp ? h(Comp, { className, 'aria-hidden': true }) : null
+}
+
+function StatusDot({ tone = 'muted' }) {
+  return h('span', { className: 'kb-status-dot', 'data-tone': tone, 'aria-hidden': true })
+}
+
+function errorAlert(message, title = '操作失败') {
+  return h(
+    Alert,
+    { variant: 'destructive' },
+    h(UiIcon, { name: 'alert-circle' }),
+    h(AlertTitle, null, title),
+    h(AlertDescription, null, h('span', { className: 'kb-error-text' }, String(message ?? '')))
+  )
+}
+
+function usableCode(value) {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+function specBadges(items) {
+  if (items.length === 0) return h('span', { className: 'kb-muted-text' }, '无')
+  return h(
+    'div',
+    { className: 'kb-fact-badges' },
+    items.map((item) =>
+      h(
+        Badge,
+        { key: item, variant: item === WILDCARD ? 'secondary' : 'outline' },
+        item === WILDCARD ? '全部' : item
+      )
+    )
+  )
+}
+
+function EngineStatusBadge({ status, onClick }) {
+  const loading = status.live === 'loading'
+  const broken = status.live === 'missing' || status.live === 'error' || status.engineOffline === true
+  const running = status.running === true && !broken
+  const tone = loading ? 'warning' : running ? 'success' : 'offline'
+  const label = loading ? '连接中…' : running ? '引擎运行中' : '引擎离线'
+  return h(
+    'button',
+    {
+      type: 'button',
+      className: 'kb-status-button',
+      onClick,
+      title: '查看引擎状态',
+      'aria-label': `引擎状态：${label}`
+    },
+    h(
+      Badge,
+      { variant: 'outline', className: 'kb-status-badge' },
+      h(StatusDot, { tone }),
+      h('span', null, label)
+    )
+  )
+}
+
+function useKbActions(onEngineError, onSuccess) {
+  const [pending, setPending] = useState('')
+  const run = useCallback(
+    async (name, message) => {
+      setPending(name)
+      try {
+        await callAction(name, {})
+        if (typeof onSuccess === 'function') onSuccess(name)
+        toast.success(message)
+      } catch (error) {
+        const text = apiErrorMessage(error)
+        const code = typeof error?.code === 'string' ? error.code : error?.data?.code
+        if (
+          typeof onEngineError === 'function' &&
+          (code === 'KB_ENGINE_UNAVAILABLE' || /KB_ENGINE_UNAVAILABLE|知识库引擎离线/.test(text))
+        ) {
+          onEngineError(text)
+        }
+        toast.error(text)
+      } finally {
+        setPending('')
+      }
+    },
+    [onEngineError, onSuccess]
+  )
+  return { pending, run }
+}
+
+/**
+ * 宿主 → iframe 的单向主题桥。
+ *
+ * ChatLuna WebUI 是唯一主题真源：iframe 发来的主题消息一律忽略（只认 READY 回执并补发），
+ * 绝不改写宿主 html 的 dark class。宿主的 class/style/data-theme/data-palette 或系统
+ * 配色发生变化时，等一帧让 ThemeService 写完类名与 --* 令牌，再把当前主题与令牌推下去。
+ */
+export function createKbThemeBridge(frameRef, win = typeof window !== 'undefined' ? window : undefined) {
+  const post = () => {
+    const target = frameRef?.current?.contentWindow
+    if (!win || !target) return
+    const origin = win.location?.origin === 'null' ? '*' : win.location?.origin
+    target.postMessage({ type: THEME_MESSAGE, theme: isDark(win) ? 'dark' : 'light', tokens: readThemeTokens(win) }, origin)
+  }
+
+  // 合并同一帧内的多次变更，避免主题服务连续写 class/token 时刷爆 postMessage。
+  let scheduled = false
+  const schedule = () => {
+    if (scheduled) return
+    scheduled = true
+    const raf = typeof win?.requestAnimationFrame === 'function' ? win.requestAnimationFrame.bind(win) : null
+    if (!raf) {
+      scheduled = false
+      post()
+      return
+    }
+    raf(() => {
+      scheduled = false
+      post()
+    })
+  }
+
+  const cleanups = []
+  const doc = win?.document
+  if (doc?.documentElement && typeof win?.MutationObserver === 'function') {
+    const observer = new win.MutationObserver(schedule)
+    observer.observe(doc.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-theme', 'data-palette']
+    })
+    cleanups.push(() => observer.disconnect())
+  }
+
+  const media = win?.matchMedia?.('(prefers-color-scheme: dark)')
+  if (media?.addEventListener) {
+    media.addEventListener('change', schedule)
+    cleanups.push(() => media.removeEventListener('change', schedule))
+  }
+
+  const receive = (event) => {
+    const target = frameRef?.current?.contentWindow
+    if (!target || event?.source !== target) return
+    const data = event.data
+    if (data === null || typeof data !== 'object' || typeof data.type !== 'string') return
+    // 子页挂载回执（onLoad 可能早于子页监听）→ 补发一次；主题等其余消息一概忽略。
+    if (data.type === READY_MESSAGE) post()
+  }
+  if (typeof win?.addEventListener === 'function') {
+    win.addEventListener('message', receive)
+    cleanups.push(() => win.removeEventListener('message', receive))
+  }
+
+  return { post, schedule, dispose: () => cleanups.splice(0).forEach((fn) => fn()) }
+}
+
+function KbFrame() {
+  const frame = useRef(null)
+  const bridge = useRef(null)
+  const [ready, setReady] = useState(false)
+
+  // src 冻结在挂载那一刻：宿主后续切主题只走消息，改 src 会重载 iframe。
+  const [src] = useState(kbFrameSrc)
+
+  const ensureBridge = useCallback(() => {
+    if (!bridge.current) bridge.current = createKbThemeBridge(frame)
+    return bridge.current
+  }, [])
+
+  useEffect(() => {
+    const active = ensureBridge()
+    active.post()
+    return () => {
+      active.dispose()
+      if (bridge.current === active) bridge.current = null
+    }
+  }, [ensureBridge])
+
+  // Keep the iframe transparent until the first document (or its READY post)
+  // arrives, so the browser's default white canvas never flashes through.
+  return h('iframe', {
+    ref: frame,
+    src,
+    title: '知识库',
+    onLoad: () => {
+      ensureBridge().post()
+      setReady(true)
+    },
+    className: 'kb-frame',
+    style: { opacity: ready ? 1 : 0 }
+  })
+}
+
+function Centered({ children }) {
+  return h(
+    'div',
+    { className: 'kb-center' },
+    h(Card, { size: 'sm', className: 'kb-center-card' }, h(CardContent, null, h('div', { className: 'kb-card-stack' }, children)))
+  )
+}
+
+/** 「知识库引擎离线」诊断卡：错误、日志尾部、重试/重启，外部模式明确禁用重启。 */
+function engineOfflineCard(status, actions, options) {
+  const busy = actions.pending !== ''
+  const retrying = options.retrying === true
+  const external = !status.managed
+  const recent = status.logs.slice(-10)
+  const recentText = recent.join('\n')
+  const restart = h(
+    Button,
+    {
+      variant: 'default',
+      size: 'sm',
+      disabled: busy || external,
+      onClick: () => actions.run('kb.restart', '引擎已重启')
+    },
+    h(UiIcon, { name: 'rotate-clockwise-2' }),
+    actions.pending === 'kb.restart' ? '重启中…' : '重启引擎'
+  )
+  return h(
+    'div',
+    { className: 'kb-center' },
+    h(
+      Card,
+      { className: 'kb-center-card' },
+      h(
+        CardHeader,
+        null,
+        h(
+          CardTitle,
+          null,
+          h('span', { className: 'kb-title-with-dot' }, h(StatusDot, { tone: 'offline' }), '知识库引擎离线')
+        ),
+        h(
+          CardDescription,
+          null,
+          `模式：${modeLabel(status.mode)}${status.unit === '' ? '' : ` · Unit：${status.unit}`}`
+        ),
+        h(CardAction, null, h(Badge, { variant: 'destructive' }, '离线'))
+      ),
+      h(
+        CardContent,
+        null,
+        h(
+          'div',
+          { className: 'kb-card-stack' },
+          typeof options.message === 'string' && options.message !== ''
+            ? h(
+                Alert,
+                { className: 'kb-alert-muted' },
+                h(UiIcon, { name: 'alert-circle' }),
+                h(AlertTitle, null, '连接消息'),
+                h(AlertDescription, null, options.message)
+              )
+            : null,
+          status.lastError !== '' ? errorAlert(status.lastError, '引擎错误') : null,
+          h(
+            Collapsible,
+            { defaultOpen: true },
+            h(
+              'div',
+              { className: 'kb-log-head' },
+              h(
+                CollapsibleTrigger,
+                { render: h(Button, { variant: 'ghost', size: 'sm' }, h(UiIcon, { name: 'chevron-down' }), '最近日志') }
+              ),
+              recent.length > 0
+                ? h(CopyButton, { value: recentText, label: '复制日志' })
+                : h('span', { className: 'kb-rule-muted' }, '暂无日志')
+            ),
+            h(
+              CollapsibleContent,
+              null,
+              h(
+                'pre',
+                { className: 'kb-log', 'data-wrap': 'true' },
+                recent.length > 0 ? recentText : '暂无日志'
+              )
+            )
+          ),
+          external
+            ? h(
+                'p',
+                { className: 'kb-hint-text' },
+                '外部模式：ChatLuna 不托管该引擎，请到外部服务重启后再点「重试连接」。'
+              )
+            : null
+        )
+      ),
+      h(
+        CardFooter,
+        null,
+        h(
+          'div',
+          { className: 'kb-card-footer-actions' },
+          h(
+            Button,
+            {
+              variant: 'outline',
+              size: 'sm',
+              disabled: busy || retrying || typeof options.onRetry !== 'function',
+              onClick: options.onRetry
+            },
+            h(UiIcon, { name: 'refresh' }),
+            retrying ? '重试中…' : '重试连接'
+          ),
+          external
+            ? h(
+                Tooltip,
+                null,
+                h(
+                  TooltipTrigger,
+                  {
+                    render: h('span', {
+                      className: 'kb-tooltip-anchor',
+                      title: '外部模式：引擎由外部服务托管，请到外部服务里重启'
+                    })
+                  },
+                  restart
+                ),
+                h(TooltipContent, null, '外部模式：引擎由外部服务托管，请到外部服务里重启')
+              )
+            : restart
+        )
+      )
+    )
+  )
+}
+
+// ---- 从 ChatLuna 复制模型配置 ---------------------------------------------
+// 列表只来自服务端脱敏元数据；页面从不接收、保存或展示 API Key。
+const MODEL_TYPE_LABELS = { embedding: 'Embedding 模型', vlm: '视觉模型（VLM）' }
+
+function shortenUrl(value, max = 52) {
+  const text = typeof value === 'string' ? value : ''
+  if (text === '') return '未配置 baseUrl'
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`
+}
+
+function modelSelectionKey(item) {
+  return `${item?.providerId ?? ''}\u0000${item?.modelId ?? ''}\u0000${item?.type ?? ''}`
+}
+
+/**
+ * 纯渲染层：所有状态与请求都在 ModelCopyPanel 里，便于 SSR 桩测试直接喂模型。
+ * @param {{
+ *   open: boolean,
+ *   state: 'idle'|'loading'|'ready'|'error',
+ *   models: Array<object>,
+ *   error?: string,
+ *   selectedKey?: string,
+ *   importing?: boolean,
+ *   copyError?: string,
+ *   result?: object|null,
+ *   onToggle?: Function,
+ *   onLoad?: Function,
+ *   onSelect?: Function,
+ *   onCopy?: Function
+ * }} m
+ */
+export function modelCopyView(m = {}) {
+  const models = Array.isArray(m.models) ? m.models : []
+  const selectedKey = typeof m.selectedKey === 'string' ? m.selectedKey : ''
+  const selected = models.find((item) => modelSelectionKey(item) === selectedKey) ?? null
+  const groups = [
+    { type: 'embedding', items: models.filter((item) => item?.type === 'embedding') },
+    { type: 'vlm', items: models.filter((item) => item?.type === 'vlm') }
+  ].filter((group) => group.items.length > 0)
+  const result = m.result !== null && typeof m.result === 'object' ? m.result : null
+  const open = m.open === true
+  const state = typeof m.state === 'string' ? m.state : 'idle'
+  const loadLabel = state === 'loading' ? '加载中…' : state === 'ready' ? '刷新' : '加载模型列表'
+  return h(
+    Section,
+    { title: '模型配置' },
+    h(
+      Card,
+      { size: 'sm' },
+      h(
+        CardHeader,
+        null,
+        h(CardTitle, null, '从 ChatLuna 复制模型'),
+        h(CardDescription, null, '一次性复制，之后两边独立维护。只读取脱敏元数据，不会展示或保存 API Key。'),
+        h(
+          CardAction,
+          null,
+          h(
+            'div',
+            { className: 'kb-card-actions' },
+            open
+              ? h(
+                  Button,
+                  {
+                    variant: 'outline',
+                    size: 'sm',
+                    disabled: state === 'loading' || typeof m.onLoad !== 'function',
+                    onClick: typeof m.onLoad === 'function' ? m.onLoad : undefined
+                  },
+                  loadLabel
+                )
+              : null,
+            h(
+              Button,
+              {
+                variant: 'ghost',
+                size: 'sm',
+                onClick: typeof m.onToggle === 'function' ? m.onToggle : undefined
+              },
+              open ? '收起' : '展开'
+            )
+          )
+        )
+      ),
+      open
+        ? h(
+            CardContent,
+            null,
+            h(
+              'div',
+              { className: 'kb-card-stack' },
+              state === 'loading' ? h(Skeleton, { className: 'kb-skeleton-row' }) : null,
+              state === 'loading' ? h(Skeleton, { className: 'kb-skeleton-row' }) : null,
+              state === 'error' && typeof m.error === 'string' && m.error !== ''
+                ? errorAlert(m.error, '读取模型列表失败')
+                : null,
+              state === 'idle'
+                ? h('p', { className: 'kb-muted-text' }, '点击「加载模型列表」查看可复制的 Embedding / VLM 模型。')
+                : null,
+              state === 'ready' && models.length === 0
+                ? h('p', { className: 'kb-muted-text' }, 'ChatLuna 暂无可用于复制的 Embedding / VLM 模型。')
+                : null,
+              groups.map((group) =>
+                h(
+                  'div',
+                  { key: group.type, className: 'kb-model-group' },
+                  h('p', { className: 'kb-model-group-title' }, MODEL_TYPE_LABELS[group.type] ?? group.type),
+                  h(
+                    'ul',
+                    { className: 'kb-model-list' },
+                    group.items.map((item) => {
+                      const key = modelSelectionKey(item)
+                      const active = key === selectedKey
+                      const role = item.type === 'vlm' ? 'VLM' : 'Embedding'
+                      return h(
+                        'li',
+                        { key },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'kb-model-item',
+                            'aria-pressed': active,
+                            onClick: typeof m.onSelect === 'function' ? () => m.onSelect(key) : undefined
+                          },
+                          h(
+                            'span',
+                            { className: 'kb-model-main' },
+                            h(
+                              'span',
+                              { className: 'kb-model-title' },
+                              `${item.providerLabel || item.providerId || '—'} · ${item.modelId || '—'}`,
+                              h(Badge, { variant: item.type === 'vlm' ? 'outline' : 'secondary' }, role)
+                            ),
+                            h(
+                              'span',
+                              { className: 'kb-model-url', title: item.baseUrl || '' },
+                              shortenUrl(item.baseUrl)
+                            )
+                          ),
+                          active
+                            ? h('span', { className: 'kb-model-check', 'aria-hidden': true }, h(UiIcon, { name: 'check' }))
+                            : null
+                        )
+                      )
+                    })
+                  )
+                )
+              ),
+              m.copyError ? errorAlert(m.copyError, '复制失败') : null,
+              result !== null
+                ? h(
+                    Alert,
+                    { className: 'kb-alert-success' },
+                    h(UiIcon, { name: 'check' }),
+                    h(AlertTitle, null, '已复制到 WeKnora'),
+                    h(
+                      AlertDescription,
+                      null,
+                      `模型 id ${result.modelId ?? '—'}${result.dimension ? ` · 维度 ${result.dimension}` : ''}`
+                    )
+                  )
+                : null,
+              selected !== null
+                ? h(
+                    'div',
+                    { className: 'kb-model-footer' },
+                    h(
+                      Button,
+                      {
+                        size: 'sm',
+                        disabled: m.importing === true || typeof m.onCopy !== 'function',
+                        onClick: typeof m.onCopy === 'function' ? m.onCopy : undefined
+                      },
+                      m.importing === true ? '复制中…' : '复制到 WeKnora'
+                    )
+                  )
+                : null
+            )
+          )
+        : null
+    )
+  )
+}
+
+function ModelCopyPanel() {
+  const [open, setOpen] = useState(true)
+  const [state, setState] = useState('idle')
+  const [models, setModels] = useState([])
+  const [error, setError] = useState('')
+  const [selectedKey, setSelectedKey] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [copyError, setCopyError] = useState('')
+  const [result, setResult] = useState(null)
+
+  const load = useCallback(async () => {
+    setState('loading')
+    setError('')
+    try {
+      const response = await callAction('kb.models.chatluna', {})
+      const list = Array.isArray(response?.models) ? response.models : []
+      setModels(list)
+      setSelectedKey('')
+      setState('ready')
+    } catch (err) {
+      setError(apiErrorMessage(err))
+      setState('error')
+    }
+  }, [])
+
+  const copy = useCallback(async () => {
+    const selected = models.find((item) => modelSelectionKey(item) === selectedKey)
+    if (!selected) return
+    setImporting(true)
+    setCopyError('')
+    setResult(null)
+    try {
+      const response = await callAction('kb.models.import', {
+        role: selected.type,
+        providerId: selected.providerId,
+        modelId: selected.modelId
+      })
+      const value = response?.result !== undefined && response.result !== null ? response.result : response
+      setResult(value !== null && typeof value === 'object' ? value : {})
+    } catch (err) {
+      setCopyError(apiErrorMessage(err))
+    } finally {
+      setImporting(false)
+    }
+  }, [models, selectedKey])
+
+  return modelCopyView({
+    open,
+    state,
+    models,
+    error,
+    selectedKey,
+    importing,
+    copyError,
+    result,
+    onToggle: () => setOpen((value) => !value),
+    onLoad: load,
+    onSelect: (key) => {
+      setSelectedKey(key)
+      setCopyError('')
+      setResult(null)
+    },
+    onCopy: copy
+  })
+}
+
+// ---- Phase 4 安装向导 ------------------------------------------------------
+// 结构：InstallWizard 持有全部表单/请求状态；WizardPanel 是纯渲染层，接收一个
+// model，便于 SSR 桩测试逐步渲染 0..3。所有网络调用都经由 callAction 或原生
+// fetch，绝不把密钥写进页面文本。
+
+function TextField({ id, label, value, onChange, placeholder, type, hint, disabled, autoComplete }) {
+  return h(
+    Field,
+    null,
+    h(FieldLabel, { htmlFor: id }, label),
+    h(Input, {
+      id,
+      type: type ?? 'text',
+      value,
+      placeholder,
+      disabled,
+      autoComplete: autoComplete ?? 'off',
+      onChange: (event) => onChange(event.target.value)
+    }),
+    hint ? h(FieldDescription, null, hint) : null
+  )
+}
+
+function WizardSteps({ step }) {
+  return h(
+    'ol',
+    { className: 'kb-steps', 'aria-label': '安装步骤' },
+    WIZARD_STEPS.map((item, index) => {
+      const state = index === step ? 'current' : index < step ? 'done' : 'todo'
+      return h(
+        'li',
+        { key: item.key, className: 'kb-step', 'aria-current': index === step ? 'step' : undefined },
+        h('span', { className: 'kb-step-dot', 'data-state': state, 'aria-hidden': true }, String(index + 1)),
+        h('span', { className: 'kb-step-label', 'data-state': state }, item.label),
+        index < WIZARD_STEPS.length - 1 ? h('span', { className: 'kb-step-line', 'aria-hidden': true }) : null
+      )
+    })
+  )
+}
+
+function ModeCard({ title, description, badge, selected, onClick }) {
+  return h(
+    'button',
+    { type: 'button', className: 'kb-mode-card', 'aria-pressed': selected, onClick },
+    h(
+      'span',
+      { className: 'kb-mode-title' },
+      title,
+      badge ? h(Badge, { variant: 'secondary' }, badge) : null
+    ),
+    h('span', { className: 'kb-mode-desc' }, description)
+  )
+}
+
+function installFeedback(install) {
+  if (install.error !== '') return errorAlert(install.error, '安装失败')
+  if (install.state === '' || install.state === 'idle') return null
+  const detail = install.message !== '' ? install.message : install.active ? '正在处理…' : ''
+  const bytes =
+    install.total !== undefined
+      ? `${formatBytes(install.received ?? 0)} / ${formatBytes(install.total)}`
+      : install.received !== undefined
+        ? formatBytes(install.received)
+        : ''
+  return h(
+    Alert,
+    { 'aria-live': 'polite' },
+    h(AlertTitle, null, installStateLabel(install.state)),
+    h(
+      AlertDescription,
+      null,
+      h(
+        'div',
+        { className: 'kb-card-stack' },
+        install.active || (install.percent !== undefined && install.percent < 100)
+          ? h(Progress, { value: install.percent ?? null, 'aria-label': '安装进度' })
+          : null,
+        detail !== '' ? h('p', null, detail) : null,
+        bytes !== '' ? h('p', { className: 'kb-num' }, bytes) : null
+      )
+    )
+  )
+}
+
+const isOkay = (value) => value.state === 'ok'
+
+function wizardBody(m) {
+  const step = m.step
+  const status = m.status
+  const install = m.install
+  const embedding = m.embedding
+
+  if (step === 0) {
+    return h(
+      'div',
+      { className: 'kb-card-stack' },
+      h('p', { className: 'kb-section-lead' }, '选择知识库引擎的安装方式'),
+      h(
+        'div',
+        { className: 'kb-mode-grid' },
+        h(ModeCard, {
+          title: '一键安装轻量引擎',
+          badge: '推荐',
+          description: '零 Docker，下载 WeKnora Lite 到本地数据目录；由 ChatLuna 托管进程。',
+          selected: m.mode === 'lite',
+          onClick: () => m.onMode('lite')
+        }),
+        h(ModeCard, {
+          title: '连接已有 WeKnora 服务',
+          description: '使用外部部署的 WeKnora，本向导不改写配置，只展示当前连接信息。',
+          selected: m.mode === 'external',
+          onClick: () => m.onMode('external')
+        })
+      ),
+      m.mode === 'external'
+        ? h(
+            Alert,
+            null,
+            h(UiIcon, { name: 'alert-circle' }),
+            h(AlertTitle, null, '外部模式'),
+            h(
+              AlertDescription,
+              null,
+              h(
+                'div',
+                { className: 'kb-card-stack' },
+                h(
+                  'p',
+                  null,
+                  '当前为外部模式：ChatLuna 只连接已有 WeKnora，不会写入任何配置。请在插件配置中将 mode 设为 external，并填写 baseUrl 与 apiKeyFile 后重启插件。'
+                ),
+                embedding.baseUrl !== ''
+                  ? h(CodeValue, { value: embedding.baseUrl })
+                  : h('p', { className: 'kb-muted-text' }, '尚未读取到 baseUrl。'),
+                h('p', { className: 'kb-muted-text' }, '本向导不修改插件配置。')
+              )
+            )
+          )
+        : h(
+            'div',
+            { className: 'kb-form-actions' },
+            h(Button, { onClick: () => m.onStep(1) }, '下一步：安装引擎')
+          )
+    )
+  }
+
+  if (step === 1) {
+    const detected = m.detect
+    const platformText = detectSummary(detected.data)
+    return h(
+      'div',
+      { className: 'kb-card-stack' },
+      h('p', { className: 'kb-section-lead' }, '安装轻量引擎'),
+      h(
+        'div',
+        { className: 'kb-detect-row' },
+        h('span', null, '目标平台'),
+        h(
+          'span',
+          { 'data-error': detected.state === 'error' ? 'true' : undefined },
+          detected.state === 'loading'
+            ? '检测中…'
+            : detected.state === 'error'
+              ? '检测失败'
+              : platformText !== ''
+                ? platformText
+                : '未知'
+        )
+      ),
+      detected.state === 'error' && detected.error ? errorAlert(detected.error, '平台检测失败') : null,
+      h(
+        Tabs,
+        { value: m.source, onValueChange: (value) => m.onSource(String(value)) },
+        h(
+          TabsList,
+          null,
+          h(TabsTrigger, { value: 'release' }, h(UiIcon, { name: 'sparkles' }), '推荐一键安装'),
+          h(TabsTrigger, { value: 'url' }, h(UiIcon, { name: 'download' }), '自定义 URL'),
+          h(TabsTrigger, { value: 'upload' }, h(UiIcon, { name: 'upload' }), '离线包上传')
+        ),
+        h(
+          TabsContent,
+          { value: m.source, className: 'kb-source-body' },
+          m.source === 'release'
+            ? h(
+                'div',
+                { className: 'kb-card-stack' },
+                (() => {
+                  const release = detected.data && typeof detected.data === 'object' ? detected.data.release : null
+                  const ocr = detected.data && typeof detected.data === 'object' ? detected.data.ocr : null
+                  if (!release || release.available !== true) {
+                    return h(
+                      Alert,
+                      { variant: 'destructive' },
+                      h(UiIcon, { name: 'alert-circle' }),
+                      h(AlertTitle, null, '发布清单不可用'),
+                      h(AlertDescription, null, release?.error || '检测失败或当前平台没有发布包。可切换到自定义 URL 或离线包上传。')
+                    )
+                  }
+                  return h(
+                    'div',
+                    { className: 'kb-card-stack' },
+                    h(
+                      'div',
+                      { className: 'kb-detect-row' },
+                      h('span', null, '可安装版本'),
+                      h('span', null, `${release.version || 'latest'} · ${formatBytes(release.size ?? 0)}`)
+                    ),
+                    h(
+                      'p',
+                      { className: 'kb-muted-text' },
+                      `平台 ${detected.data?.platformKey || detected.data?.platform || ''} · 下载后强制校验 SHA-256。`
+                    ),
+                    ocr
+                      ? h(
+                          'p',
+                          { className: ocr.ready ? 'kb-muted-text' : 'kb-muted-text' },
+                          ocr.ready
+                            ? '本地高精度 OCR（内置 tessdata_best）已就绪。'
+                            : `文本与 Office 已可用；扫描件/图片高精度 OCR 需安装系统依赖：${/darwin/.test(detected.data?.platform || '') ? 'brew install tesseract poppler' : 'apt install -y tesseract-ocr poppler-utils'}`
+                        )
+                      : null,
+                    h(
+                      'div',
+                      { className: 'kb-form-actions' },
+                      h(
+                        Button,
+                        { disabled: m.busy !== '' || install.active, onClick: m.onInstallRelease },
+                        m.busy === 'install' ? '准备安装…' : '一键安装'
+                      )
+                    )
+                  )
+                })()
+              )
+            : m.source === 'url'
+            ? h(
+                'div',
+                { className: 'kb-card-stack' },
+                h(TextField, {
+                  id: 'kb-install-url',
+                  label: '安装包 URL',
+                  value: m.url,
+                  onChange: m.onUrl,
+                  placeholder: 'https://…/weknora-lite-kb-linux-amd64.tar.gz',
+                  disabled: install.active
+                }),
+                h(TextField, {
+                  id: 'kb-install-sha',
+                  label: 'SHA-256（建议填写）',
+                  value: m.sha,
+                  onChange: m.onSha,
+                  placeholder: '64 位十六进制',
+                  disabled: install.active,
+                  hint: '留空则由安装器决定是否跳过校验；填写时必须与服务端一致。'
+                }),
+                h(
+                  'div',
+                  { className: 'kb-form-actions' },
+                  h(
+                    Button,
+                    { disabled: m.busy !== '' || install.active, onClick: m.onInstallUrl },
+                    m.busy === 'install' ? '提交中…' : '开始下载安装'
+                  )
+                )
+              )
+            : h(
+                'div',
+                { className: 'kb-card-stack' },
+                h(
+                  Field,
+                  null,
+                  h(FieldLabel, { htmlFor: 'kb-install-file' }, '离线安装包（.tar.gz）'),
+                  h(Input, {
+                    id: 'kb-install-file',
+                    type: 'file',
+                    accept: '.tar.gz,.tgz,application/gzip',
+                    disabled: m.busy !== '' || install.active,
+                    onChange: (event) => {
+                      const file = event.target.files && event.target.files[0]
+                      if (file) m.onUpload(file)
+                    }
+                  }),
+                  h(
+                    FieldDescription,
+                    null,
+                    '上传前在浏览器内计算 SHA-256；文件以原始字节流作为请求体发送，不做 Base64 或 JSON 包装。'
+                  )
+                ),
+                m.upload
+                  ? h(
+                      'p',
+                      { className: 'kb-muted-text', 'aria-live': 'polite' },
+                      `${m.upload.name}（${formatBytes(m.upload.size)}）· ${
+                        m.upload.phase === 'hashing'
+                          ? '正在计算校验和…'
+                          : m.upload.phase === 'uploading'
+                            ? '正在上传…'
+                            : m.upload.phase === 'done'
+                              ? '上传完成，等待服务端校验'
+                              : m.upload.phase
+                      }`
+                    )
+                  : null
+              )
+        )
+      ),
+      installFeedback(install),
+      m.error !== '' && install.error === '' ? errorAlert(m.error) : null,
+      h(
+        'div',
+        { className: 'kb-card-footer-actions' },
+        h(Button, { variant: 'outline', onClick: () => m.onStep(0) }, '上一步'),
+        install.active
+          ? h(Button, { disabled: m.busy === 'cancel', onClick: m.onCancel }, m.busy === 'cancel' ? '取消中…' : '取消安装')
+          : install.error !== ''
+            ? h(Button, { disabled: m.busy !== '', onClick: m.onRetry }, '重试')
+            : null,
+        install.installed || status.installed === true
+          ? h(Button, { onClick: () => m.onStep(2) }, '下一步：Embedding')
+          : null
+      )
+    )
+  }
+
+  if (step === 2) {
+    const test = m.test
+    return h(
+      'div',
+      { className: 'kb-card-stack' },
+      h('p', { className: 'kb-section-lead' }, 'Embedding 模型'),
+      h(
+        Card,
+        { size: 'sm' },
+        h(
+          CardHeader,
+          null,
+          h(CardTitle, null, '当前配置'),
+          h(
+            CardDescription,
+            null,
+            embedding.baseUrl !== '' ? '默认复用 ChatLuna 已配置模型' : '尚未检测到 Embedding 配置'
+          )
+        ),
+        h(
+          CardContent,
+          null,
+          embedding.baseUrl !== ''
+            ? h(Facts, {
+                rows: [
+                  { label: 'baseUrl', value: h(CodeValue, { value: embedding.baseUrl }) },
+                  { label: '模型', value: embedding.model !== '' ? embedding.model : '—' },
+                  { label: '维度', value: h('span', { className: 'kb-num' }, embedding.dimension ?? '—') },
+                  {
+                    label: 'API Key',
+                    value:
+                      embedding.hasKey || embedding.apiKeyFile !== ''
+                        ? `已配置 ${embedding.apiKeyFile !== '' ? maskPath(embedding.apiKeyFile) : '••••'}`
+                        : '未配置'
+                  }
+                ]
+              })
+            : h(
+                'p',
+                { className: 'kb-muted-text' },
+                '尚未检测到 Embedding 配置；可在下方手动填写，或先在插件配置中复用 ChatLuna 模型。'
+              )
+        )
+      ),
+      h(
+        'div',
+        { className: 'kb-card-actions' },
+        h(
+          Button,
+          { variant: 'outline', disabled: test.state === 'running', onClick: m.onTest },
+          test.state === 'running' ? '测试中…' : '测试连通性'
+        ),
+        isOkay(test)
+          ? h(
+              'span',
+              { className: 'kb-muted-text' },
+              `连接正常 · 维度 ${test.dimension ?? '—'} · 延迟 ${
+                test.latencyMs !== undefined ? `${Math.round(test.latencyMs)} ms` : '—'
+              }`
+            )
+          : null,
+        test.state === 'error' ? h('span', { className: 'kb-error-text' }, '测试失败') : null
+      ),
+      test.state === 'error' && test.error ? errorAlert(test.error, '连通性测试失败') : null,
+      h(ModelCopyPanel, null),
+      h(
+        Collapsible,
+        {
+          open: m.manualOpen,
+          onOpenChange: (next) => {
+            if (next !== m.manualOpen) m.onToggleManual()
+          }
+        },
+        h(
+          CollapsibleTrigger,
+          {
+            render: h(Button, { variant: 'ghost', size: 'sm' })
+          },
+          h(UiIcon, { name: m.manualOpen ? 'chevron-down' : 'chevron-right' }),
+          '手动配置（可选）'
+        ),
+        h(
+          CollapsibleContent,
+          null,
+          h(
+            'div',
+            { className: 'kb-card-stack' },
+            h(TextField, {
+              id: 'kb-embedding-base',
+              label: 'baseUrl',
+              value: m.form.baseUrl,
+              onChange: (value) => m.onForm('baseUrl', value),
+              placeholder: 'https://api.openai.com/v1'
+            }),
+            h(TextField, {
+              id: 'kb-embedding-model',
+              label: '模型',
+              value: m.form.model,
+              onChange: (value) => m.onForm('model', value),
+              placeholder: 'text-embedding-3-small'
+            }),
+            h(TextField, {
+              id: 'kb-embedding-key',
+              label: 'API Key',
+              value: m.form.apiKey,
+              onChange: (value) => m.onForm('apiKey', value),
+              type: 'password',
+              autoComplete: 'new-password',
+              placeholder: '仅提交给本机服务，不回显'
+            }),
+            h(TextField, {
+              id: 'kb-embedding-dimension',
+              label: '维度（可选）',
+              value: m.form.dimension,
+              onChange: (value) => m.onForm('dimension', value),
+              placeholder: '1536'
+            }),
+            h(
+              'div',
+              { className: 'kb-form-actions' },
+              h('p', { className: 'kb-muted-text' }, '保存后需重启 ChatLuna 插件生效。'),
+              h(
+                Button,
+                { disabled: m.busy !== '', onClick: m.onSave },
+                m.busy === 'save' ? '保存中…' : '保存配置'
+              )
+            )
+          )
+        )
+      ),
+      m.saved !== '' ? h('p', { className: 'kb-muted-text', role: 'status' }, m.saved) : null,
+      m.formError !== '' ? errorAlert(m.formError, '保存失败') : null,
+      h(
+        'div',
+        { className: 'kb-card-footer-actions' },
+        h(Button, { variant: 'outline', onClick: () => m.onStep(1) }, '上一步'),
+        h(Button, { onClick: () => m.onStep(3) }, '下一步：完成')
+      )
+    )
+  }
+
+  const running = status.running || m.started
+  const installed = install.installed || status.installed === true
+  return h(
+    'div',
+    { className: 'kb-card-stack' },
+    h('p', { className: 'kb-section-lead' }, '完成'),
+    h(
+      'div',
+      { className: 'kb-detect-row' },
+      h(StatusDot, { tone: running ? 'success' : 'offline' }),
+      h(
+        'span',
+        { className: 'kb-done-text' },
+        h('strong', null, running ? '引擎已就绪' : installed ? '引擎已安装，尚未启动' : '引擎尚未安装'),
+        h(
+          'span',
+          { className: 'kb-muted-text' },
+          installed ? `模式：${modeLabel(status.mode)}` : '请返回上一步完成引擎安装。'
+        )
+      )
+    ),
+    m.startError !== '' ? errorAlert(m.startError, '启动失败') : null,
+    h(
+      'div',
+      { className: 'kb-card-footer-actions' },
+      h(Button, { variant: 'outline', onClick: () => m.onStep(1) }, installed ? '返回安装' : '去安装'),
+      h(Button, { variant: 'outline', onClick: () => m.onStep(2) }, '配置 Embedding'),
+      running
+        ? h(Button, { onClick: m.onEnter }, '进入知识库')
+        : installed
+          ? h(
+              Button,
+              { disabled: m.busy !== '', onClick: m.onStart },
+              m.busy === 'start' ? '启动中…' : '拉起并初始化'
+            )
+          : null
+    ),
+    h('p', { className: 'kb-muted-text' }, '首次启动会创建默认知识库并写入 Embedding 配置，可能需要数十秒。')
+  )
+}
+
+/** 纯渲染层：model 由 InstallWizard 组装；测试可绕开 hooks 直接渲染任一步。 */
+export function WizardPanel({ model }) {
+  const m = model
+  return h(
+    'div',
+    { className: 'kb-wizard' },
+    h(
+      'div',
+      { className: 'kb-wizard-scroll' },
+      h(
+        'div',
+        { className: 'kb-wizard-inner' },
+        h(
+          Card,
+          null,
+          h(
+            CardHeader,
+            null,
+            h(CardTitle, null, '知识库安装向导'),
+            h(CardDescription, null, '安装并启动本地知识库引擎；完成后即可在「知识库」中使用。'),
+            m.onDismiss
+              ? h(
+                  CardAction,
+                  null,
+                  h(Button, { variant: 'outline', size: 'sm', onClick: m.onDismiss }, '稍后设置')
+                )
+              : null
+          ),
+          h(
+            CardContent,
+            null,
+            h('div', { className: 'kb-card-stack' }, h(WizardSteps, { step: m.step }), wizardBody(m))
+          )
+        )
+      )
+    )
+  )
+}
+
+function InstallWizard({ status, install, onEnter, onDismiss }) {
+  const [step, setStep] = useState(status.installed === true || install.installed ? 3 : 0)
+  const [mode, setMode] = useState(status.mode === 'external' ? 'external' : 'lite')
+  const [detect, setDetect] = useState({ state: 'idle' })
+  const [source, setSource] = useState('release')
+  const [url, setUrl] = useState('')
+  const [sha, setSha] = useState('')
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const [upload, setUpload] = useState(null)
+  const [manualOpen, setManualOpen] = useState(false)
+  const [form, setForm] = useState({ baseUrl: '', model: '', apiKey: '', dimension: '' })
+  const [test, setTest] = useState({ state: 'idle' })
+  const [saved, setSaved] = useState('')
+  const [formError, setFormError] = useState('')
+  const [started, setStarted] = useState(false)
+  const [startError, setStartError] = useState('')
+  const lastRequest = useRef(null)
+  const lastFile = useRef(null)
+
+  // 每次进入安装步都重新探测平台：失败后切回上一步再进来即可重试。
+  useEffect(() => {
+    if (step !== 1) return
+    let live = true
+    setDetect({ state: 'loading' })
+    callAction('kb.detect', {})
+      .then((data) => {
+        if (live) setDetect({ state: 'ok', data })
+      })
+      .catch((err) => {
+        if (live) setDetect({ state: 'error', error: apiErrorMessage(err) })
+      })
+    return () => {
+      live = false
+    }
+  }, [step])
+
+  // 引擎安装完成时允许直接进下一步，但保留用户手动确认。
+  const installed = install.installed || status.installed === true
+
+  const submitUrl = useCallback(async (payload) => {
+    setBusy('install')
+    setError('')
+    lastRequest.current = () => submitUrl(payload)
+    lastFile.current = null
+    try {
+      await callAction('kb.install.url', payload)
+    } catch (err) {
+      setError(apiErrorMessage(err))
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
+  const onInstallUrl = useCallback(() => {
+    const value = url.trim()
+    if (value === '') {
+      setError('请填写安装包 URL')
+      return
+    }
+    const digest = sha.trim()
+    if (digest !== '' && !/^[0-9a-f]{64}$/i.test(digest)) {
+      setError('SHA-256 需为 64 位十六进制')
+      return
+    }
+    if (install.active) return
+    submitUrl(digest === '' ? { url: value } : { url: value, sha256: digest.toLowerCase() })
+  }, [url, sha, install.active, submitUrl])
+
+  const onInstallRelease = useCallback(async () => {
+    if (install.active) return
+    const release = detect.data && typeof detect.data === 'object' ? detect.data.release : null
+    if (!release || release.available !== true) {
+      setError(release?.error || '当前没有可用的发布清单')
+      return
+    }
+    setBusy('install')
+    setError('')
+    lastRequest.current = onInstallRelease
+    lastFile.current = null
+    try {
+      await callAction('kb.install.release', {})
+    } catch (err) {
+      setError(apiErrorMessage(err))
+    } finally {
+      setBusy('')
+    }
+  }, [detect.data, install.active])
+
+  const onUpload = useCallback(
+    async (file) => {
+      setBusy('upload')
+      setError('')
+      setUpload({ phase: 'hashing', name: file.name, size: file.size })
+      lastFile.current = file
+      lastRequest.current = null
+      try {
+        const provided = sha.trim()
+        if (provided !== '' && !/^[0-9a-f]{64}$/i.test(provided)) throw new Error('SHA-256 需为 64 位十六进制')
+        const digest = provided !== '' ? provided.toLowerCase() : await sha256Hex(file)
+        setUpload({ phase: 'uploading', name: file.name, size: file.size })
+        const response = await fetch(INSTALL_UPLOAD_URL, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'x-sha256': digest, 'x-filename': headerFileName(file.name) },
+          body: file
+        })
+        if (!response.ok) {
+          let message = `上传失败（HTTP ${response.status}）`
+          try {
+            const body = await response.json()
+            message = body?.error?.message || body?.message || message
+          } catch {
+            // 非 JSON 响应保留状态码信息
+          }
+          throw new Error(message)
+        }
+        setUpload({ phase: 'done', name: file.name, size: file.size })
+      } catch (err) {
+        setUpload(null)
+        setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setBusy('')
+      }
+    },
+    [sha]
+  )
+
+  const onCancel = useCallback(async () => {
+    setBusy('cancel')
+    setError('')
+    try {
+      await callAction('kb.install.cancel', {})
+    } catch (err) {
+      setError(apiErrorMessage(err))
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
+  const onRetry = useCallback(() => {
+    if (typeof lastRequest.current === 'function') lastRequest.current()
+    else if (lastFile.current !== null) onUpload(lastFile.current)
+  }, [onUpload])
+
+  const onTest = useCallback(async () => {
+    const baseUrl = manualOpen && form.baseUrl.trim() !== '' ? form.baseUrl.trim() : install.embedding.baseUrl
+    if (baseUrl === '') {
+      setTest({ state: 'error', error: '请先填写 baseUrl' })
+      return
+    }
+    const payload = { baseUrl }
+    const model = manualOpen && form.model.trim() !== '' ? form.model.trim() : install.embedding.model
+    if (model !== '') payload.model = model
+    if (manualOpen && form.apiKey.trim() !== '') payload.apiKey = form.apiKey.trim()
+    setTest({ state: 'running' })
+    try {
+      const result = await callAction('kb.testEmbedding', payload)
+      if (result && result.ok === false) {
+        setTest({ state: 'error', error: result.error || result.message || '测试失败' })
+      } else {
+        setTest({
+          state: 'ok',
+          dimension: finite(result?.dimension) ?? finite(result?.embeddingDimension),
+          latencyMs: finite(result?.ms) ?? finite(result?.latencyMs) ?? finite(result?.latency)
+        })
+      }
+    } catch (err) {
+      setTest({ state: 'error', error: apiErrorMessage(err) })
+    }
+  }, [manualOpen, form, install.embedding])
+
+  const onSave = useCallback(async () => {
+    setFormError('')
+    setSaved('')
+    const baseUrl = form.baseUrl.trim() !== '' ? form.baseUrl.trim() : install.embedding.baseUrl
+    if (baseUrl === '') {
+      setFormError('请先填写 baseUrl')
+      return
+    }
+    const payload = { baseUrl }
+    if (form.model.trim() !== '') payload.model = form.model.trim()
+    if (form.apiKey.trim() !== '') payload.apiKey = form.apiKey.trim()
+    if (install.embedding.apiKeyFile !== '') payload.apiKeyFile = install.embedding.apiKeyFile
+    if (form.dimension.trim() !== '') {
+      const dimension = Number(form.dimension.trim())
+      if (!Number.isInteger(dimension) || dimension < 1) {
+        setFormError('维度需为正整数')
+        return
+      }
+      payload.dimension = dimension
+    }
+    setBusy('save')
+    try {
+      await callAction('kb.saveEmbedding', payload)
+      setSaved('已保存；重启 ChatLuna 插件后生效。')
+      setTest({ state: 'idle' })
+    } catch (err) {
+      setFormError(apiErrorMessage(err))
+    } finally {
+      setBusy('')
+    }
+  }, [form, install.embedding])
+
+  const onStart = useCallback(async () => {
+    setBusy('start')
+    setStartError('')
+    try {
+      await callAction('kb.start', {})
+      setStarted(true)
+    } catch (err) {
+      setStartError(apiErrorMessage(err))
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
+  const model = {
+    step,
+    status,
+    install,
+    embedding: install.embedding,
+    installed,
+    mode,
+    detect,
+    source,
+    url,
+    sha,
+    busy,
+    error,
+    upload,
+    test,
+    manualOpen,
+    form,
+    saved,
+    formError,
+    started,
+    startError,
+    onStep: setStep,
+    onMode: setMode,
+    onSource: setSource,
+    onUrl: setUrl,
+    onSha: setSha,
+    onInstallUrl,
+    onInstallRelease,
+    onUpload,
+    onCancel,
+    onRetry,
+    onToggleManual: () => setManualOpen((open) => !open),
+    onForm: (key, value) => setForm((current) => ({ ...current, [key]: value })),
+    onTest,
+    onSave,
+    onStart,
+    onEnter,
+    onDismiss
+  }
+  return h(WizardPanel, { model })
+}
+
+export function knowledgeTab(status, actions, install, wizard) {
+  if (wizard.visible) {
+    return h(InstallWizard, {
+      status,
+      install,
+      onEnter: wizard.onEnter,
+      onDismiss: wizard.onDismiss
+    })
+  }
+  if (status.live === 'loading') {
+    return h(Centered, null, h('p', { className: 'kb-muted-text' }, '正在读取引擎状态…'))
+  }
+  if (status.live === 'offline') {
+    return h(
+      Centered,
+      null,
+      h('p', { className: 'kb-section-lead' }, 'WebUI 实时连接已断开'),
+      h('p', { className: 'kb-muted-text' }, '页面会自动重连；恢复前无法托管知识库界面。')
+    )
+  }
+  if (status.live === 'missing' || status.live === 'error') {
+    const engineOfflineLive =
+      status.engineOffline === true || /KB_ENGINE_UNAVAILABLE|知识库引擎离线/.test(status.liveError)
+    if (status.live === 'error' && engineOfflineLive) {
+      return engineOfflineCard(status, actions, {
+        message: status.liveError || '',
+        retrying: wizard.retrying,
+        onRetry: wizard.onRetry
+      })
+    }
+    return h(
+      Centered,
+      null,
+      h('p', { className: 'kb-section-lead' }, '引擎状态不可用'),
+      h(
+        'p',
+        { className: 'kb-muted-text' },
+        status.liveError || 'live 通道未提供 kb.status，请确认插件已启用 WebUI 扩展。'
+      )
+    )
+  }
+  // 运行中但动作层已报引擎不可达（或状态本身标记离线）时，也要切到离线卡片。
+  const offline = status.running !== true || status.engineOffline === true || wizard.engineOffline === true
+  if (offline) {
+    return engineOfflineCard(status, actions, {
+      message: wizard.engineOfflineMessage || (status.engineOffline ? status.lastError : '') || '',
+      retrying: wizard.retrying,
+      onRetry: wizard.onRetry
+    })
+  }
+  // iframe 的 src 是固定路径；引擎恢复后必须换 key 重新挂载，否则会一直显示之前的
+  // 503 JSON 响应体。frameKey 由「未运行→运行」状态跃迁、启动/重启成功、重试 200 递增。
+  return h('div', { className: 'kb-frame-fill' }, h(KbFrame, { key: `kb-frame-${wizard.frameKey ?? 0}` }))
+}
+
+// ---- 子页面 2：权限与路由 --------------------------------------------------
+
+function policyCard({ onCreate, canEdit }) {
+  return h(
+    Card,
+    { size: 'sm' },
+    h(
+      CardHeader,
+      null,
+      h(CardTitle, null, '访问与路由策略'),
+      h(
+        CardDescription,
+        null,
+        '规则按匹配精度择优生效（同分取靠后一条）；未命中任何规则时执行下方默认策略。'
+      ),
+      h(
+        CardAction,
+        null,
+        h(
+          'div',
+          { className: 'kb-card-actions' },
+          h(Badge, { variant: 'outline' }, '可编辑 · 保存到 rules.json'),
+          h(
+            Button,
+            { size: 'sm', onClick: onCreate, disabled: canEdit !== true },
+            h(UiIcon, { name: 'plus' }),
+            '新增规则'
+          )
+        )
+      )
+    ),
+    h(
+      CardContent,
+      null,
+      h(
+        'div',
+        { className: 'kb-policy-badges' },
+        h(Badge, { variant: 'secondary' }, '主人私聊：全权（读 / 写 / 管理）'),
+        h(Badge, { variant: 'outline' }, '其他会话：仅 publicKbs 只读'),
+        h(Badge, { variant: 'destructive' }, '群聊默认：禁止删除操作')
+      )
+    )
+  )
+}
+
+function RuleRow({
+  view,
+  total,
+  busy,
+  confirming,
+  onEdit,
+  onMoveUp,
+  onMoveDown,
+  onDeleteRequest,
+  onDeleteConfirm,
+  onDeleteCancel
+}) {
+  const [open, setOpen] = useState(false)
+  const facts = [
+    { label: '规则 ID', value: usableCode(view.id) ? h(CodeValue, { value: view.id }) : '—' },
+    { label: '场景', value: view.sceneLabel },
+    { label: '平台', value: view.platform ?? '不限' },
+    view.guildId !== null && {
+      label: '群 ID',
+      value: h(CodeValue, { value: view.guildId, copy: '复制群 ID' })
+    },
+    view.userId !== null && {
+      label: '用户 ID',
+      value: h(CodeValue, { value: view.userId, copy: '复制用户 ID' })
+    },
+    { label: '最低权限等级', value: view.hasLevel ? `Lv ≥ ${view.minLevel}` : '不限' },
+    {
+      label: '默认知识库',
+      value: view.defaultKb !== null ? h(CodeValue, { value: view.defaultKb, copy: '复制知识库' }) : '不指定默认库'
+    },
+    { label: '可读知识库', value: specBadges(view.readable) },
+    { label: '可写知识库', value: specBadges(view.writable) },
+    { label: '可管理知识库', value: specBadges(view.manageable) }
+  ]
+  const canUp = view.index > 0
+  const canDown = view.index < total - 1
+  return h(
+    'div',
+    { className: 'kb-rule-row' },
+    h(
+      'div',
+      { className: 'kb-rule-bar' },
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'kb-rule-head',
+          'aria-expanded': open,
+          onClick: () => setOpen((value) => !value)
+        },
+        h(
+          'span',
+          { className: 'kb-rule-chevron', 'data-open': open ? 'true' : 'false', 'aria-hidden': true },
+          h(UiIcon, { name: 'chevron-right' })
+        ),
+        h('span', { className: 'kb-rule-index' }, view.ordinal),
+        h(
+          'span',
+          { className: 'kb-rule-main' },
+          h(
+            'span',
+            { className: 'kb-rule-line' },
+            h(Badge, { variant: 'outline' }, view.sceneLabel),
+            view.platform !== null ? h(Badge, { variant: 'secondary' }, view.platform) : null,
+            view.guildId !== null
+              ? h('span', { className: 'kb-id-text', title: view.guildId }, `群 ${view.guildId}`)
+              : null,
+            view.userId !== null
+              ? h('span', { className: 'kb-id-text', title: view.userId }, `用户 ${view.userId}`)
+              : null,
+            view.hasLevel ? h(Badge, { variant: 'outline' }, `Lv ≥ ${view.minLevel}`) : null,
+            view.isCatchAll ? h('span', { className: 'kb-rule-muted' }, '匹配所有会话（兜底规则）') : null
+          ),
+          h(
+            'span',
+            { className: 'kb-rule-kb' },
+            h('span', { className: 'kb-rule-kb-label' }, '默认库：'),
+            view.defaultKb !== null
+              ? h(CodeValue, { value: view.defaultKb })
+              : h('span', { className: 'kb-rule-muted' }, '不指定默认库')
+          )
+        ),
+        h(
+          'span',
+          { className: 'kb-rule-perms' },
+          h(Badge, { variant: 'secondary' }, `读：${view.readText}`),
+          h(
+            Badge,
+            { variant: 'outline', className: view.writable.length > 0 ? 'kb-badge-write' : 'kb-badge-muted' },
+            `写：${view.writeText}`
+          ),
+          h(Badge, { variant: 'default' }, `管：${view.manageText}`)
+        )
+      ),
+      h(
+        'div',
+        { className: 'kb-rule-actions' },
+        h(
+          Button,
+          {
+            variant: 'ghost',
+            size: 'icon-sm',
+            title: '编辑规则',
+            'aria-label': `编辑规则 ${view.ordinal}`,
+            disabled: busy,
+            onClick: () => onEdit(view)
+          },
+          h(UiIcon, { name: 'pencil' })
+        ),
+        h(
+          Button,
+          {
+            variant: 'ghost',
+            size: 'icon-sm',
+            title: '上移（降低同分优先级）',
+            'aria-label': `上移规则 ${view.ordinal}`,
+            disabled: busy || !canUp,
+            onClick: () => onMoveUp(view.index)
+          },
+          h(UiIcon, { name: 'arrow-up' })
+        ),
+        h(
+          Button,
+          {
+            variant: 'ghost',
+            size: 'icon-sm',
+            title: '下移（提高同分优先级）',
+            'aria-label': `下移规则 ${view.ordinal}`,
+            disabled: busy || !canDown,
+            onClick: () => onMoveDown(view.index)
+          },
+          h(UiIcon, { name: 'arrow-down' })
+        ),
+        h(
+          Button,
+          {
+            variant: 'ghost',
+            size: 'icon-sm',
+            title: '删除规则',
+            'aria-label': `删除规则 ${view.ordinal}`,
+            disabled: busy,
+            onClick: () => onDeleteRequest(view)
+          },
+          h(UiIcon, { name: 'trash' })
+        )
+      )
+    ),
+    open ? h('div', { className: 'kb-rule-detail' }, h(Facts, { rows: facts })) : null,
+    confirming
+      ? h(
+          'div',
+          { className: 'kb-rule-confirm', role: 'alert' },
+          h('span', null, `确认删除规则 ${view.ordinal}？保存后会立即写入 rules.json。`),
+          h(
+            'div',
+            { className: 'kb-form-actions' },
+            h(Button, { variant: 'outline', size: 'sm', disabled: busy, onClick: onDeleteCancel }, '取消'),
+            h(
+              Button,
+              { variant: 'destructive', size: 'sm', disabled: busy, onClick: onDeleteConfirm },
+              '确认删除'
+            )
+          )
+        )
+      : null
+  )
+}
+
+function RuleField({ id, label, error, hint, children }) {
+  return h(
+    Field,
+    { 'data-invalid': error !== undefined && error !== '' ? 'true' : undefined },
+    h(FieldLabel, { htmlFor: id }, label),
+    children,
+    hint ? h(FieldDescription, null, hint) : null,
+    error ? h(FieldError, null, error) : null
+  )
+}
+
+function RuleSceneSelect({ value, disabled, onChange }) {
+  const selected = RULE_SCENES.find((option) => option.value === value) ?? RULE_SCENES[0]
+  return h(
+    Select,
+    { value, disabled, onValueChange: (next) => onChange(String(next)) },
+    h(
+      SelectTrigger,
+      { id: 'kb-rule-scene', className: 'kb-rule-select', 'aria-label': '场景' },
+      h(SelectValue, null, selected.label)
+    ),
+    h(
+      SelectContent,
+      null,
+      RULE_SCENES.map((option) => h(SelectItem, { key: option.value, value: option.value }, option.label))
+    )
+  )
+}
+
+function RuleInput({ id, value, onChange, placeholder, type, disabled }) {
+  return h(Input, {
+    id,
+    type: type ?? 'text',
+    value,
+    placeholder,
+    disabled,
+    autoComplete: 'off',
+    onChange: (event) => onChange(event.target.value)
+  })
+}
+
+/**
+ * 规则编辑对话框：纯渲染，草稿/错误/保存状态全部由 RulesTab 持有。
+ * 私聊场景在提交时由 serializeRuleDraft 写成 direct。
+ */
+export function RuleEditor({
+  open,
+  mode = 'create',
+  draft = emptyRuleDraft(),
+  errors = {},
+  formError = '',
+  saving = false,
+  onChange,
+  onClose,
+  onSubmit
+}) {
+  const change = (key) => (value) => {
+    if (typeof onChange === 'function') onChange(key, value)
+  }
+  const field = (key, label, options = {}) =>
+    h(
+      RuleField,
+      { id: `kb-rule-${key}`, label, error: errors[key], hint: options.hint },
+      h(RuleInput, {
+        id: `kb-rule-${key}`,
+        value: draft[key] ?? '',
+        placeholder: options.placeholder,
+        type: options.type,
+        disabled: saving,
+        onChange: change(key)
+      })
+    )
+  return h(
+    Dialog,
+    {
+      open: open === true,
+      onOpenChange: (next) => {
+        if (next !== true && typeof onClose === 'function') onClose()
+      }
+    },
+    h(
+      DialogContent,
+      { className: 'kb-rule-dialog' },
+      h(
+        DialogHeader,
+        null,
+        h(DialogTitle, null, mode === 'edit' ? '编辑分流规则' : '新增分流规则'),
+        h(
+          DialogDescription,
+          null,
+          '场景「私聊」保存为后端 direct；知识库可填 ID 或名称，多个用逗号分隔，* 表示全部。保存后以实时规则为准。'
+        )
+      ),
+      formError !== '' ? errorAlert(formError, '保存失败') : null,
+      h(
+        'div',
+        { className: 'kb-rule-form' },
+        h(
+          'div',
+          { className: 'kb-rule-form-grid' },
+          h(
+            RuleField,
+            { id: 'kb-rule-scene', label: '场景' },
+            h(RuleSceneSelect, { value: draft.scene, disabled: saving, onChange: change('scene') })
+          ),
+          field('platform', '平台', { placeholder: '例如 onebot；留空为不限' }),
+          field('guildId', '群 ID', { placeholder: '留空为不限' }),
+          field('userId', '用户 ID', { placeholder: '留空为不限' }),
+          field('minLevel', '最低权限等级', { type: 'number', placeholder: '0-5；留空为不限' }),
+          field('defaultKb', '默认知识库', { placeholder: '知识库 ID 或名称；留空用全局默认' })
+        ),
+        field('readableKbs', '可读知识库', { placeholder: '逗号分隔；* 表示全部' }),
+        field('writableKbs', '可写知识库', { placeholder: '逗号分隔；* 表示全部' }),
+        field('manageableKbs', '可管理知识库', { placeholder: '逗号分隔；* 表示全部' })
+      ),
+      h(
+        DialogFooter,
+        null,
+        h(Button, { key: 'cancel', variant: 'outline', size: 'sm', disabled: saving, onClick: onClose }, '取消'),
+        h(Button, { key: 'save', size: 'sm', disabled: saving, onClick: onSubmit }, saving ? '保存中…' : '保存规则')
+      )
+    )
+  )
+}
+
+export function RulesTab({ snapshot }) {
+  const [query, setQuery] = useState('')
+  const [scene, setScene] = useState('all')
+  const [editor, setEditor] = useState(null)
+  const [errors, setErrors] = useState({})
+  const [formError, setFormError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [confirmTarget, setConfirmTarget] = useState(null)
+  // React 的 setState 不是同步生效的；用 ref 拦住同一帧内的重复提交。
+  const savingRef = useRef(false)
+  const rules = rulesOf(snapshot)
+  const live = snapshot?.status ?? 'loading'
+  const report = rulesReport(rules, query, scene)
+  const filters = [
+    { value: 'all', label: '全部', count: report.counts.all },
+    { value: 'private', label: '私聊', count: report.counts.private },
+    { value: 'group', label: '群聊', count: report.counts.group },
+    { value: 'any', label: '不限', count: report.counts.any }
+  ]
+  const broken = live === 'missing' || live === 'error' || live === 'offline'
+  const ready = !broken && live !== 'loading'
+  const busy = saving
+
+  // 写入只走 kb.saveRules；保存前重读实时规则，列表与顺序永远以 live 为准。
+  const persist = async (nextRules, message) => {
+    if (savingRef.current) return false
+    savingRef.current = true
+    setSaving(true)
+    setFormError('')
+    try {
+      await callAction('kb.saveRules', { rules: nextRules })
+      toast.success(message)
+      return true
+    } catch (error) {
+      const text = apiErrorMessage(error)
+      setFormError(text)
+      toast.error(text)
+      return false
+    } finally {
+      savingRef.current = false
+      setSaving(false)
+    }
+  }
+
+  const openCreate = () => {
+    if (!ready || savingRef.current) return
+    setErrors({})
+    setFormError('')
+    setEditor({ mode: 'create', index: -1, draft: emptyRuleDraft() })
+  }
+
+  const openEdit = (view) => {
+    if (!ready || savingRef.current) return
+    const rule = rules[view.index]
+    if (rule === undefined) return
+    setErrors({})
+    setFormError('')
+    setEditor({ mode: 'edit', index: view.index, draft: draftFromRule(rule, view.index) })
+  }
+
+  const closeEditor = () => {
+    if (savingRef.current) return
+    setEditor(null)
+    setErrors({})
+    setFormError('')
+  }
+
+  const updateDraft = (key, value) => {
+    setEditor((current) =>
+      current === null ? current : { ...current, draft: { ...current.draft, [key]: value } }
+    )
+    setErrors((current) => {
+      if (current[key] === undefined) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }
+
+  const submitEditor = async () => {
+    if (editor === null || savingRef.current) return
+    // 保存前重读实时规则：编辑器只持有草稿，列表与顺序永远以 live 为准。
+    const current = rulesOf(snapshot)
+    const applied = applyRuleDraft(current, editor.draft, editor.mode, editor.index)
+    if (!applied.ok) {
+      setErrors(applied.errors)
+      toast.error(Object.values(applied.errors)[0] ?? '请检查规则表单')
+      return
+    }
+    const ok = await persist(applied.rules, editor.mode === 'edit' ? '规则已保存' : '规则已新增')
+    if (ok) {
+      setEditor(null)
+      setErrors({})
+    }
+  }
+
+  const move = async (index, delta) => {
+    if (savingRef.current) return
+    const current = rulesOf(snapshot)
+    const next = moveRule(current, index, delta)
+    if (sameRuleOrder(current, next)) return
+    setConfirmTarget(null)
+    await persist(next, '规则优先级已调整')
+  }
+
+  const requestDelete = (view) => {
+    if (savingRef.current) return
+    setConfirmTarget((current) =>
+      current !== null && current.key === view.key
+        ? null
+        : { key: view.key, id: view.id, index: view.index }
+    )
+  }
+
+  const cancelDelete = () => setConfirmTarget(null)
+
+  const confirmDelete = async () => {
+    if (savingRef.current || confirmTarget === null) return
+    const current = rulesOf(snapshot)
+    // 优先按规则 ID 定位；没有 ID 的旧规则才回退打开确认时的位置。
+    const at =
+      confirmTarget.id !== ''
+        ? current.findIndex((rule) => draftText(rule?.id) === confirmTarget.id)
+        : confirmTarget.index >= 0 && confirmTarget.index < current.length
+          ? confirmTarget.index
+          : -1
+    if (at < 0) {
+      setConfirmTarget(null)
+      toast.error('规则已变化，请刷新后重新确认')
+      return
+    }
+    await persist(deleteRule(current, at), '规则已删除')
+    setConfirmTarget(null)
+  }
+
+  let body
+  if (live === 'loading') {
+    body = h(Skeleton, { className: 'kb-skeleton-block' })
+  } else if (broken) {
+    const message =
+      live === 'offline'
+        ? 'WebUI 实时连接已断开，页面会自动重连。'
+        : snapshot?.error || 'kb.rules 实时通道不可用'
+    body = errorAlert(message, '规则暂不可用')
+  } else if (rules.length === 0) {
+    body = h(
+      Card,
+      { size: 'sm' },
+      h(
+        CardContent,
+        null,
+        h(EmptyState, {
+          art: 'empty',
+          title: '暂未配置自定义分流规则',
+          hint: '当前所有会话均按上方默认策略执行；如需按群聊、成员或权限等级分流，点击「新增规则」创建。',
+          actions: h(
+            Button,
+            { variant: 'outline', size: 'sm', onClick: openCreate, disabled: !ready },
+            h(UiIcon, { name: 'plus' }),
+            '新增规则'
+          )
+        })
+      )
+    )
+  } else {
+    body = h(
+      'div',
+      { className: 'kb-card-stack' },
+      h(
+        'div',
+        { className: 'kb-toolbar' },
+        h(SearchBox, {
+          value: query,
+          onChange: setQuery,
+          placeholder: '搜索群号、用户、知识库或平台…',
+          clearLabel: '清除搜索'
+        }),
+        h(FilterChips, {
+          options: filters,
+          value: scene,
+          onChange: (value) => setScene(value),
+          label: '按场景筛选'
+        })
+      ),
+      report.rows.length === 0
+        ? h(
+            EmptyState,
+            {
+              art: 'search',
+              title: '没有匹配的规则',
+              hint: '换一个关键词，或把场景筛选切回「全部」。',
+              actions: h(
+                Button,
+                {
+                  variant: 'outline',
+                  size: 'sm',
+                  onClick: () => {
+                    setQuery('')
+                    setScene('all')
+                  }
+                },
+                '清除筛选'
+              )
+            }
+          )
+        : h(
+            'div',
+            { className: 'kb-rowlist' },
+            report.rows.map((view) =>
+              h(RuleRow, {
+                key: view.key,
+                view,
+                total: rules.length,
+                busy,
+                confirming: confirmTarget !== null && confirmTarget.key === view.key,
+                onEdit: openEdit,
+                onMoveUp: (index) => move(index, -1),
+                onMoveDown: (index) => move(index, 1),
+                onDeleteRequest: requestDelete,
+                onDeleteConfirm: confirmDelete,
+                onDeleteCancel: cancelDelete
+              })
+            )
+          )
+    )
+  }
+  return h(
+    'div',
+    { className: 'kb-page-stack' },
+    policyCard({ onCreate: openCreate, canEdit: ready && !busy }),
+    body,
+    editor !== null
+      ? h(RuleEditor, {
+          open: true,
+          mode: editor.mode,
+          draft: editor.draft,
+          errors,
+          formError,
+          saving,
+          onChange: updateDraft,
+          onClose: closeEditor,
+          onSubmit: submitEditor
+        })
+      : null
+  )
+}
+
+// ---- 子页面 3：引擎状态 ----------------------------------------------------
+
+function Kpi({ label, value, tone }) {
+  return h(
+    'div',
+    { className: 'kb-kpi' },
+    h('p', { className: 'kb-kpi-label' }, label),
+    h('p', { className: 'kb-kpi-value', 'data-tone': tone }, value)
+  )
+}
+
+export function EngineTab({ status, actions, retrying, onRetry }) {
+  const [wrap, setWrap] = useState(true)
+  const busy = actions.pending !== ''
+  const loading = status.live === 'loading'
+  const broken =
+    status.live === 'missing' || status.live === 'error' || status.live === 'offline' || status.engineOffline === true
+  const running = status.running === true && !broken
+  const stateLabel = loading ? '连接中' : broken ? '异常' : running ? '运行中' : '已停止'
+  const stateTone = loading ? 'warning' : broken ? 'danger' : running ? 'success' : 'muted'
+  const health = formatHealth(status.health)
+  const healthTone = health === '正常' ? 'success' : health === '异常' ? 'danger' : undefined
+  const restarts = status.restarts
+
+  const buttons = []
+  if (!status.managed) {
+    buttons.push(
+      h(
+        Button,
+        {
+          key: 'detect',
+          variant: 'outline',
+          size: 'sm',
+          disabled: retrying === true || typeof onRetry !== 'function',
+          onClick: typeof onRetry === 'function' ? onRetry : undefined
+        },
+        h(UiIcon, { name: 'refresh' }),
+        retrying === true ? '检测中…' : '重新检测'
+      )
+    )
+  } else if (running) {
+    buttons.push(
+      h(
+        Button,
+        {
+          key: 'restart',
+          variant: 'outline',
+          size: 'sm',
+          disabled: busy,
+          onClick: () => actions.run('kb.restart', '引擎已重启')
+        },
+        h(UiIcon, { name: 'rotate-clockwise-2' }),
+        actions.pending === 'kb.restart' ? '重启中…' : '重启'
+      )
+    )
+    buttons.push(
+      h(
+        Button,
+        {
+          key: 'stop',
+          variant: 'destructive',
+          size: 'sm',
+          disabled: busy,
+          onClick: () => actions.run('kb.stop', '引擎已停止')
+        },
+        h(UiIcon, { name: 'player-stop' }),
+        actions.pending === 'kb.stop' ? '停止中…' : '停止'
+      )
+    )
+  } else {
+    buttons.push(
+      h(
+        Button,
+        {
+          key: 'start',
+          size: 'sm',
+          disabled: busy || loading,
+          onClick: () => actions.run('kb.start', '引擎已启动')
+        },
+        h(UiIcon, { name: 'player-play' }),
+        actions.pending === 'kb.start' ? '启动中…' : '启动引擎'
+      )
+    )
+  }
+
+  const detailRows = [
+    { label: '运行模式', value: modeLabel(status.mode) },
+    status.unit !== '' && {
+      label: 'systemd Unit',
+      value: h(CodeValue, { value: status.unit, copy: '复制 Unit 名称' })
+    },
+    { label: '进程 PID', value: h('span', { className: 'kb-num' }, status.pid ?? '—') },
+    { label: '监听端口', value: h('span', { className: 'kb-num' }, status.port ?? '—') },
+    {
+      label: '后端地址',
+      value: status.baseUrl !== '' ? h(CodeValue, { value: status.baseUrl, copy: '复制地址' }) : '—'
+    },
+    broken && { label: '状态通道', value: status.liveError || '不可用' }
+  ]
+
+  const logs = status.logs
+  const logsText = logs.join('\n')
+  const logFallback =
+    status.logLines !== undefined && status.logLines > 0
+      ? `共 ${status.logLines} 行（status.logs 未提供，无法展示尾部）`
+      : '暂无引擎输出日志'
+
+  return h(
+    'div',
+    { className: 'kb-page-stack' },
+    h(
+      Card,
+      null,
+      h(
+        CardHeader,
+        null,
+        h(
+          CardTitle,
+          null,
+          h(
+            'span',
+            { className: 'kb-title-with-dot' },
+            h(StatusDot, { tone: stateTone }),
+            stateLabel,
+            h(Badge, { variant: 'secondary' }, modeLabel(status.mode))
+          )
+        ),
+        h(CardAction, null, h('div', { className: 'kb-hero-actions' }, buttons))
+      ),
+      h(
+        CardContent,
+        null,
+        h(
+          'div',
+          { className: 'kb-kpi-grid' },
+          h(Kpi, { label: '健康状态', value: health, tone: healthTone }),
+          h(Kpi, { label: '运行时长', value: formatUptime(status.uptime) }),
+          h(Kpi, { label: '内存占用 (RSS)', value: formatBytes(status.rss) }),
+          h(Kpi, {
+            label: '重启次数',
+            value: restarts ?? '—',
+            tone: restarts !== undefined && restarts > 0 ? 'warning' : undefined
+          })
+        ),
+        status.lastError !== ''
+          ? h(
+              Alert,
+              { variant: 'destructive', className: 'kb-hero-alert' },
+              h(UiIcon, { name: 'alert-circle' }),
+              h(AlertTitle, null, '最新错误'),
+              h(AlertDescription, null, h('span', { className: 'kb-error-text' }, status.lastError)),
+              h(AlertAction, null, h(CopyButton, { value: status.lastError, label: '复制错误信息' }))
+            )
+          : null
+      )
+    ),
+    h(
+      Section,
+      { title: '运行详情' },
+      h(Card, { size: 'sm' }, h(CardContent, null, h(Facts, { rows: detailRows })))
+    ),
+    h(ModelCopyPanel, null),
+    h(
+      Section,
+      {
+        title: '运行日志',
+        actions: h(
+          'div',
+          { className: 'kb-card-actions' },
+          logs.length > 0 ? h(CopyButton, { value: logsText, label: '复制日志' }) : null,
+          h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              'aria-pressed': wrap,
+              onClick: () => setWrap((value) => !value)
+            },
+            h(UiIcon, { name: 'wrap-text' }),
+            '自动换行'
+          )
+        )
+      },
+      h(
+        Card,
+        { size: 'sm' },
+        h(
+          CardContent,
+          null,
+          logs.length > 0
+            ? h('pre', { className: 'kb-log', 'data-wrap': wrap ? 'true' : 'false' }, logsText)
+            : h('p', { className: 'kb-log-empty' }, logFallback)
+        )
+      )
+    )
+  )
+}
+
+// ---- 页面外壳 --------------------------------------------------------------
+
+export function KBPage() {
+  const [params, setParams] = useSearchParams()
+  const [tab, setTab] = useState(() => tabFromParams(params) ?? initialTab())
+  const legacyPath = useRef(initialTab() !== 'knowledge')
+  const [wizardDismissed, setWizardDismissed] = useState(false)
+  const [offlineMessage, setOfflineMessage] = useState('')
+  const [retrying, setRetrying] = useState(false)
+  const [frameKey, setFrameKey] = useState(0)
+  const statusSnapshot = useLive('kb.status')
+  const rulesSnapshot = useLive('kb.rules')
+  const installSnapshot = useLive('kb.install')
+  const status = viewStatus(statusSnapshot)
+  const install = viewInstall(installSnapshot, statusSnapshot?.data)
+  const rules = rulesOf(rulesSnapshot)
+
+  const changeTab = useCallback(
+    (next) => {
+      if (!TAB_KEYS.has(next)) return
+      setTab(next)
+      setParams(
+        (current) => {
+          const copy = new URLSearchParams(current)
+          // 默认 knowledge 省略参数；若初始是旧路径 /kb/rules|engine，则显式写入，
+          // 否则刷新时路径兜底会把用户弹回旧 tab。
+          if (next === 'knowledge' && !legacyPath.current) copy.delete('tab')
+          else copy.set('tab', next)
+          return copy
+        },
+        { replace: true }
+      )
+    },
+    [setParams]
+  )
+
+  const markOffline = useCallback((message) => setOfflineMessage(message || '知识库引擎离线'), [])
+  const reloadFrame = useCallback(() => setFrameKey((value) => value + 1), [])
+  // 启动/重启成功后立刻换 key：此时 live 状态可能还没翻到 running，但旧 iframe 里仍是 503 JSON。
+  const onActionSuccess = useCallback(
+    (name) => {
+      if (name === 'kb.restart' || name === 'kb.start') reloadFrame()
+    },
+    [reloadFrame]
+  )
+  const actions = useKbActions(markOffline, onActionSuccess)
+
+  // 「未运行 → 运行」的状态跃迁同样强制 iframe 重新挂载。
+  const lastRunning = useRef(status.running)
+  useEffect(() => {
+    if (status.running && !lastRunning.current) reloadFrame()
+    lastRunning.current = status.running
+  }, [status.running, reloadFrame])
+
+  // 「重试连接」直接探测同源反代：200 说明引擎已恢复，503 则继续展示离线卡片。
+  const probe = useCallback(async () => {
+    setRetrying(true)
+    try {
+      const response = await fetch(KB_FRAME_SRC, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { accept: 'text/html' }
+      })
+      if (response.ok) {
+        setOfflineMessage('')
+        reloadFrame()
+        toast.success('引擎连接已恢复')
+        return
+      }
+      let message = `知识库引擎离线（HTTP ${response.status}）`
+      try {
+        const body = await response.json()
+        if (typeof body?.error?.message === 'string' && body.error.message !== '') message = body.error.message
+      } catch {
+        // 非 JSON 响应沿用状态码提示
+      }
+      setOfflineMessage(message)
+      toast.error(message)
+    } catch (error) {
+      const message = apiErrorMessage(error)
+      setOfflineMessage(message)
+      toast.error(message)
+    } finally {
+      setRetrying(false)
+    }
+  }, [reloadFrame])
+
+  const showWizard = !wizardDismissed && wizardVisible(status)
+
+  // 三个面板常驻，只切换 display；知识库 iframe 绝不能因切 Tab 被卸载重载。
+  const knowledgePane = h(
+    'div',
+    {
+      key: 'pane-knowledge',
+      className: 'kb-pane-frame',
+      style: { display: tab === 'knowledge' ? 'flex' : 'none' }
+    },
+    knowledgeTab(status, actions, install, {
+      visible: showWizard,
+      onEnter: () => setWizardDismissed(true),
+      onDismiss: () => setWizardDismissed(true),
+      engineOffline: offlineMessage !== '',
+      engineOfflineMessage: offlineMessage,
+      retrying,
+      onRetry: probe,
+      frameKey
+    })
+  )
+  const rulesPane = h(
+    'div',
+    { key: 'pane-rules', className: 'kb-pane-scroll', style: { display: tab === 'rules' ? 'block' : 'none' } },
+    h(RulesTab, { snapshot: rulesSnapshot })
+  )
+  const enginePane = h(
+    'div',
+    { key: 'pane-engine', className: 'kb-pane-scroll', style: { display: tab === 'engine' ? 'block' : 'none' } },
+    h(EngineTab, { status, actions, retrying, onRetry: probe })
+  )
+
+  const engineAlert =
+    status.live !== 'loading' &&
+    (!status.running || status.live === 'missing' || status.live === 'error' || status.engineOffline === true)
+
+  return h(
+    Tabs,
+    { className: 'kb-tabs', value: tab, onValueChange: (next) => changeTab(String(next)) },
+    h(
+      'div',
+      { className: 'kb-header' },
+      h(PageHeader, {
+        flush: true,
+        title: '知识库',
+        actions: h(EngineStatusBadge, { status, onClick: () => changeTab('engine') })
+      }),
+      h(
+        TabsList,
+        null,
+        h(TabsTrigger, { value: 'knowledge' }, '知识库'),
+        h(
+          TabsTrigger,
+          { value: 'rules' },
+          '权限与路由',
+          rules.length > 0 ? h(Badge, { variant: 'secondary' }, String(rules.length)) : null
+        ),
+        h(
+          TabsTrigger,
+          { value: 'engine' },
+          '引擎状态',
+          engineAlert ? h('span', { className: 'kb-tab-dot', 'aria-hidden': true }) : null
+        )
+      )
+    ),
+    knowledgePane,
+    rulesPane,
+    enginePane
+  )
+}
+
+export default function apply(ctx) {
+  ctx.slots.route({
+    path: '/kb/:tab?',
+    title: '知识库',
+    icon: 'book',
+    group: 'capabilities',
+    order: 36,
+    component: KBPage
+  })
+}

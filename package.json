@@ -1,0 +1,46 @@
+{
+  "name": "chatluna-plugin-kb",
+  "version": "0.1.0",
+  "description": "ChatLuna v2 knowledge base plugin: WeKnora REST tools, managed weknora-lite engine and WebUI install wizard",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./web/client.js": "./web/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.mjs",
+    "src/**/*.mjs",
+    "web/**",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "peerDependencies": {
+    "@chatluna/schema": ">=2.0.0-alpha.0",
+    "@chatluna/server": ">=2.0.0-alpha.0",
+    "@chatluna/tool": ">=2.0.0-alpha.0",
+    "@chatluna/ui-server": ">=2.0.0-alpha.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "chatluna",
+    "chatluna-plugin",
+    "knowledge-base",
+    "weknora",
+    "rag"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yabo083/chatluna-kb.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
