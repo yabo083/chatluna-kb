@@ -1416,7 +1416,7 @@ function roleChoices(item) {
 }
 
 /** 一个勾选模型展开为一次同步的角色记录列表。 */
-function rolesForSync(item, roles) {
+export function rolesForSync(item, roles) {
   const role = roleFor(item, roles)
   return role === 'both' ? ['chat', 'vlm'] : [role]
 }
@@ -1447,7 +1447,7 @@ export function syncSelectionSummary(models, selectedKeys, roles = {}) {
 /** 推荐预选：一个未同步的 Embedding + 一个未同步的对话/多模态模型。 */
 export function recommendModelKeys(models, syncedKeys = []) {
   const list = Array.isArray(models) ? models.filter((item) => item !== null && typeof item === 'object') : []
-  const ready = (item) => importRolesFor(item).length > 0 && !modelIsSynced(item, item.type, syncedKeys)
+  const ready = (item) => importRolesFor(item).length > 0 && !modelIsSynced(item, roleFor(item, {}), syncedKeys)
   const embedding = list.find((item) => item.type === 'embedding' && ready(item))
   const chat =
     list.find((item) => item.type === 'chat' && item.supportsVision === true && ready(item)) ??
