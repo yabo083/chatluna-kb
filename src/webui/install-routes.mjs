@@ -127,6 +127,65 @@ function disposeOf(handle) {
   else if (typeof handle?.dispose === 'function') handle.dispose()
 }
 
+const INSTALLED_STATES = new Set(['ready', 'installed'])
+const FAILED_STATES = new Set(['error', 'failed'])
+const TERMINAL_STATES = new Set([...INSTALLED_STATES, ...FAILED_STATES, 'cancelled'])
+
+/**
+ * Bridge installer snapshots to ChatLuna events.
+ *
+ * Every snapshot feeds the `install` event (progress). A `status` broadcast is added only when
+ * the installer reaches a terminal state (installed / failed / cancelled) or when `installed`
+ * flips, so the WebUI sees the outcome of all three install paths — release download, URL and
+ * offline upload — without a page reload. The same conclusion is emitted once: the terminal
+ * outcome plus the installed flag form the dedupe key, and the key resets when a new job starts
+ * (busy state entered from a settled one) so a retry still announces its own result.
+ *
+ * Snapshots only produce events; nothing here logs.
+ */
+export function createInstallStatusBridge(options = {}) {
+  const emitInstall = typeof options.emitInstall === 'function' ? options.emitInstall : () => {}
+  const emitStatus = typeof options.emitStatus === 'function' ? options.emitStatus : () => {}
+  const isInstalled = typeof options.isInstalled === 'function' ? options.isInstalled : null
+
+  let lastState = null
+  let lastInstalled = false
+  let lastKey = ''
+
+  return {
+    /** @param {{ state?: string, message?: string, error?: string }} [snap] installer snapshot */
+    handleStatus(snap) {
+      emitInstall()
+      if (snap === null || typeof snap !== 'object') return
+
+      const state = typeof snap.state === 'string' ? snap.state.trim().toLowerCase() : ''
+      const previous = lastState
+      lastState = state
+
+      const previousBusy =
+        previous !== null && previous !== '' && previous !== 'idle' && !TERMINAL_STATES.has(previous)
+      const busy = state !== '' && state !== 'idle' && !TERMINAL_STATES.has(state)
+      if (busy && !previousBusy) lastKey = ''
+
+      let outcome = ''
+      if (INSTALLED_STATES.has(state)) outcome = 'installed'
+      else if (FAILED_STATES.has(state)) outcome = 'failed'
+      else if (state === 'cancelled' || (state === 'idle' && previousBusy)) outcome = 'cancelled'
+
+      let installed = lastInstalled
+      if (isInstalled !== null) installed = isInstalled() === true
+      const installedChanged = installed !== lastInstalled
+      lastInstalled = installed
+
+      if (outcome === '' && !installedChanged) return
+      const key = `${outcome}|${installed}`
+      if (key === lastKey) return
+      lastKey = key
+      emitStatus()
+    }
+  }
+}
+
 /**
  * Register the install wizard endpoints on the ChatLuna server.
  *
@@ -135,6 +194,8 @@ function disposeOf(handle) {
  * @param {string} [options.prefix='/kb-admin']
  * @param {{ installFromStream: (stream: import('node:stream').Readable, meta: { sha256?: string, filename?: string }) => Promise<unknown>, status: () => unknown }} options.installer
  * @param {(ctx: object, req: object) => boolean | Promise<boolean>} options.authorize
+ * @param {(snapshot: unknown) => void} [options.onInstalled] runs after a successful upload with
+ *   the fresh installer status so the host can broadcast `chatluna-kb/status`
  * @param {number} [options.maxBytes=314572800]
  * @param {object} [options.logger]
  * @returns {() => void} dispose
@@ -156,6 +217,9 @@ export function registerInstallRoutes(ctx, options = {}) {
   if (typeof options.authorize !== 'function') {
     throw new TypeError('registerInstallRoutes: options.authorize must be a function')
   }
+  if (options.onInstalled !== undefined && typeof options.onInstalled !== 'function') {
+    throw new TypeError('registerInstallRoutes: options.onInstalled must be a function')
+  }
 
   const prefix = normalizePrefix(options.prefix)
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
@@ -164,6 +228,7 @@ export function registerInstallRoutes(ctx, options = {}) {
   }
   const logger = options.logger ?? defaultLogger
   const authorize = options.authorize
+  const onInstalled = options.onInstalled
 
   const allowed = async (req) => {
     try {
@@ -253,6 +318,13 @@ export function registerInstallRoutes(ctx, options = {}) {
       logger.error?.('install: cannot read status after upload: %s', clipMessage(error?.message, 'error'))
       sendError(res, 500, 'INSTALL_FAILED', '无法读取安装状态')
       return
+    }
+    if (onInstalled !== undefined) {
+      try {
+        onInstalled(snapshot)
+      } catch {
+        // Broadcasting is best-effort: a listener failure must not turn a finished upload into a 500.
+      }
     }
     sendJson(res, 200, { success: true, data: snapshot })
   }

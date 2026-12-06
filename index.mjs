@@ -41,7 +41,7 @@ import { createSystemdController } from './src/engine/systemd.mjs'
 import { ensureBootstrap } from './src/engine/bootstrap.mjs'
 import { registerKbProxy } from './src/proxy/webui-proxy.mjs'
 import { registerKbWebUI } from './src/webui/server.mjs'
-import { registerInstallRoutes } from './src/webui/install-routes.mjs'
+import { registerInstallRoutes, createInstallStatusBridge } from './src/webui/install-routes.mjs'
 import { registerModelRoutes } from './src/webui/model-routes.mjs'
 import { createModelBridge } from './src/webui/models.mjs'
 import { createInstaller, DEFAULT_RELEASE_MANIFEST_URL, platformInfo } from './src/engine/installer.mjs'
@@ -428,6 +428,14 @@ export function apply(ctx, config) {
     } catch {}
   }
 
+  // 安装器快照 → 事件桥：进度只推 install；进入终态（installed/failed/cancelled）或
+  // installed 翻转时补推 status，同一结论只发一次，三条安装路径（一键/URL/离线上传）共用。
+  const installEvents = createInstallStatusBridge({
+    emitInstall,
+    emitStatus,
+    isInstalled: () => existsSync(binaryPath)
+  })
+
   // ---- 安装器（仅 managed：负责下载/校验/解包到 <dataDir>/weknora-lite） ----
   let installer = null
   if (managed) {
@@ -439,8 +447,8 @@ export function apply(ctx, config) {
         releaseManifestUrl: config.releaseManifestUrl || DEFAULT_RELEASE_MANIFEST_URL,
         mirrors: Array.isArray(config.installMirrors) ? config.installMirrors : [],
         pluginVersion: String(config.pluginVersion ?? '').trim(),
-        onStatus: () => {
-          emitInstall()
+        onStatus: (snap) => {
+          installEvents.handleStatus(snap)
         },
         logger
       })
@@ -979,12 +987,10 @@ export function apply(ctx, config) {
     const engineInstaller = requireInstaller('自动安装')
     try {
       const result = await engineInstaller.installFromRelease()
-      emitInstall()
-      emitStatus()
+      installEvents.handleStatus({ state: 'ready' })
       return result ?? { ok: true }
     } catch (err) {
-      emitInstall()
-      emitStatus()
+      installEvents.handleStatus({ state: 'error' })
       throw new Error(sanitizeError(err))
     }
   }
@@ -996,12 +1002,10 @@ export function apply(ctx, config) {
     try {
       const options = typeof input?.sha256 === 'string' && input.sha256 !== '' ? { sha256: input.sha256 } : {}
       const result = await engineInstaller.installFromUrl(url, options)
-      emitInstall()
-      emitStatus()
+      installEvents.handleStatus({ state: 'ready' })
       return result ?? { ok: true }
     } catch (err) {
-      emitInstall()
-      emitStatus()
+      installEvents.handleStatus({ state: 'error' })
       throw new Error(sanitizeError(err))
     }
   }
@@ -1018,12 +1022,10 @@ export function apply(ctx, config) {
     try {
       const options = typeof input?.sha256 === 'string' && input.sha256 !== '' ? { sha256: input.sha256 } : {}
       const result = await engineInstaller.installFromFile(path, options)
-      emitInstall()
-      emitStatus()
+      installEvents.handleStatus({ state: 'ready' })
       return result ?? { ok: true }
     } catch (err) {
-      emitInstall()
-      emitStatus()
+      installEvents.handleStatus({ state: 'error' })
       throw new Error(sanitizeError(err))
     }
   }
@@ -1626,6 +1628,7 @@ export function apply(ctx, config) {
           prefix: '/kb-admin',
           installer,
           authorize: (context, req) => isWebuiAuthorized(context ?? ctx, req, logger),
+          onInstalled: (snapshot) => installEvents.handleStatus(snapshot),
           maxBytes: INSTALL_UPLOAD_MAX,
           logger
         })

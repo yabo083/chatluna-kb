@@ -244,6 +244,88 @@ function wizardVisible(status) {
   return status.installed === false
 }
 
+/**
+ * 向导会话锁：idle 只在首次可展示时进入 active；active/dismissed 是显式状态，
+ * 安装或启动带来的 installed/running 翻转绝不中途卸载正在使用的 InstallWizard。
+ */
+export function advanceWizardSession(session, status) {
+  if (session === 'active' || session === 'dismissed') return session
+  return wizardVisible(status) ? 'active' : 'idle'
+}
+
+/** 同源 WeKnora 精简前端会写这些键；换实例后旧值指向别的 jwt-secret，必须清场。 */
+const WEKNORA_SESSION_KEYS = [
+  'weknora_token',
+  'weknora_refresh_token',
+  'weknora_user',
+  'weknora_tenant',
+  'weknora_knowledge_bases',
+  'weknora_current_kb',
+  'weknora_selected_tenant_id',
+  'weknora_selected_tenant_name',
+  'weknora_memberships'
+]
+
+/** 记录当前 iframe 属于哪个引擎实例；指纹一致时绝不重复清缓存。 */
+export const WEKNORA_INSTANCE_KEY = 'chatluna-kb:weknora-instance'
+
+function localStorageOf(storage) {
+  if (storage !== undefined) return storage
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null
+  } catch {
+    return null
+  }
+}
+
+/** 清理同源旧 WeKnora 会话；返回实际删除的键数量。隐私模式失败不阻断进入知识库。 */
+export function clearStaleWeKnoraSession(storage) {
+  const store = localStorageOf(storage)
+  if (!store) return 0
+  let removed = 0
+  for (const key of WEKNORA_SESSION_KEYS) {
+    try {
+      if (store.getItem(key) === null) continue
+      store.removeItem(key)
+      removed += 1
+    } catch {
+      // 单个键不可写不影响其余键的清理。
+    }
+  }
+  return removed
+}
+
+/** 引擎实例指纹：kbId 与 readyAt 共同标识一次启动的 WeKnora 实例。 */
+export function weknoraInstanceFingerprint(status) {
+  const kbId = textOf(status?.kbId)
+  const readyAt = finite(status?.readyAt) ?? 0
+  if (kbId === '' && readyAt === 0) return ''
+  return `${kbId}@${readyAt}`
+}
+
+/**
+ * 实例身份变化（kbId/readyAt 且本地指纹不一致）时清理旧会话，返回是否需要重载 iframe。
+ * 首次只记录指纹，避免每次重渲染或首次加载都清掉可用缓存。
+ */
+export function syncWeKnoraInstance(status, storage) {
+  const store = localStorageOf(storage)
+  const fingerprint = weknoraInstanceFingerprint(status)
+  if (!store || fingerprint === '') return false
+  let previous = null
+  try {
+    previous = store.getItem(WEKNORA_INSTANCE_KEY)
+  } catch {
+    return false
+  }
+  try {
+    store.setItem(WEKNORA_INSTANCE_KEY, fingerprint)
+  } catch {
+    // 指纹写不进去只影响下一次判定，不影响本次清理。
+  }
+  if (previous === null || previous === fingerprint) return false
+  return clearStaleWeKnoraSession(store) > 0
+}
+
 /** 非 ASCII 文件名不能直接进 HTTP 头；安全时原样发送，否则百分号编码。 */
 function headerFileName(name) {
   return /^[\x20-\x7e]*$/.test(name) ? name : encodeURIComponent(name)
@@ -320,6 +402,8 @@ export function viewStatus(snapshot) {
     mode: typeof data.mode === 'string' ? data.mode : '',
     managed: data.managed !== false && data.mode !== 'external',
     installed: typeof data.installed === 'boolean' ? data.installed : undefined,
+    kbId: textOf(data.kbId),
+    readyAt: finite(data.readyAt) ?? 0,
     running: data.running === true,
     ready: data.ready === true || data.running === true,
     unit: unitCandidate === undefined ? '' : unitCandidate.trim(),
@@ -2198,6 +2282,15 @@ function wizardBody(m) {
         )
       ),
       installFeedback(install),
+      m.installed
+        ? h(
+            Alert,
+            { className: 'kb-alert-muted', 'aria-live': 'polite' },
+            h(UiIcon, { name: 'check' }),
+            h(AlertTitle, null, '安装完成'),
+            h(AlertDescription, null, '正在进入 Embedding 配置；可随时点「上一步」回看安装结果。')
+          )
+        : null,
       m.error !== '' && install.error === '' ? errorAlert(m.error) : null,
       h(
         'div',
@@ -2279,7 +2372,20 @@ function wizardBody(m) {
         test.state === 'error' ? h('span', { className: 'kb-error-text' }, '测试失败') : null
       ),
       test.state === 'error' && test.error ? errorAlert(test.error, '连通性测试失败') : null,
-      h(ModelCopyPanel, null),
+      // Step 2 时引擎通常还没启动；此时复制模型面板必然连不上引擎，改为入口提示。
+      status.running === true || m.started === true
+        ? h(ModelCopyPanel, null)
+        : h(
+            Alert,
+            { className: 'kb-alert-muted' },
+            h(UiIcon, { name: 'alert-circle' }),
+            h(AlertTitle, null, '引擎尚未启动'),
+            h(
+              AlertDescription,
+              null,
+              '引擎启动后，可在「引擎状态 → 复制模型」中一键同步 ChatLuna 的对话 / 视觉 / Embedding 模型。'
+            )
+          ),
       h(
         Collapsible,
         {
@@ -2436,6 +2542,17 @@ export function WizardPanel({ model }) {
   )
 }
 
+const INSTALL_AUTO_ADVANCE_MS = 600
+
+/**
+ * 安装完成跃迁：只有「此前未安装 → 现在已安装」且仍停在安装/配置步时才自动前进。
+ * 600ms 延迟仅用于展示完成反馈；向导组件本身始终保持挂载。
+ */
+export function installAdvance({ previousInstalled, installed, step }) {
+  if (installed !== true || previousInstalled === true) return null
+  return step === 0 || step === 1 ? 2 : null
+}
+
 function InstallWizard({ status, install, onEnter, onDismiss }) {
   const [step, setStep] = useState(status.installed === true || install.installed ? 3 : 0)
   const [mode, setMode] = useState(status.mode === 'external' ? 'external' : 'lite')
@@ -2475,6 +2592,17 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
 
   // 引擎安装完成时允许直接进下一步，但保留用户手动确认。
   const installed = install.installed || status.installed === true
+  const wasInstalled = useRef(installed)
+
+  // Step 1 安装完成后实时切到完成反馈，并自动进入 Step 2；向导保持挂载、无需刷新。
+  useEffect(() => {
+    const previous = wasInstalled.current
+    wasInstalled.current = installed
+    const target = installAdvance({ previousInstalled: previous, installed, step })
+    if (target === null) return undefined
+    const timer = setTimeout(() => setStep(target), INSTALL_AUTO_ADVANCE_MS)
+    return () => clearTimeout(timer)
+  }, [installed, step])
 
   const submitUrl = useCallback(async (payload) => {
     setBusy('install')
@@ -2703,6 +2831,35 @@ export function knowledgeTab(status, actions, install, wizard) {
       onEnter: wizard.onEnter,
       onDismiss: wizard.onDismiss
     })
+  }
+  // 暂缓引导但引擎都还没装：给专属空态，绝不能落「重启引擎」离线卡。
+  if (status.managed === true && status.installed === false) {
+    return h(
+      Centered,
+      null,
+      h('p', { className: 'kb-section-lead' }, '知识库尚未初始化'),
+      h('p', { className: 'kb-muted-text' }, '当前尚未安装本地知识库引擎，完成简短引导后即可使用。'),
+      h(
+        'div',
+        { className: 'kb-form-actions' },
+        h(
+          Button,
+          {
+            onClick: typeof wizard.onReopen === 'function' ? wizard.onReopen : undefined
+          },
+          h(UiIcon, { name: 'download' }),
+          '继续安装引导'
+        ),
+        h(
+          Button,
+          {
+            variant: 'outline',
+            onClick: typeof wizard.onOpenEngine === 'function' ? wizard.onOpenEngine : undefined
+          },
+          '查看引擎状态'
+        )
+      )
+    )
   }
   if (status.live === 'loading') {
     return h(Centered, null, h('p', { className: 'kb-muted-text' }, '正在读取引擎状态…'))
@@ -3909,7 +4066,7 @@ export function ModelCopyDialog({ open = false, onOpenChange, children }) {
   )
 }
 
-export function EngineTab({ status, actions, retrying, onRetry }) {
+export function EngineTab({ status, actions, retrying, onRetry, onWizard }) {
   const [wrap, setWrap] = useState(true)
   const [logQuery, setLogQuery] = useState('')
   const [warningsOnly, setWarningsOnly] = useState(false)
@@ -3940,6 +4097,21 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
         },
         h(UiIcon, { name: 'refresh' }),
         retrying === true ? '检测中…' : '重新检测'
+      )
+    )
+  } else if (status.installed === false) {
+    // 引擎还没装：重启/停止必然失败，直接给安装引导主入口。
+    buttons.push(
+      h(
+        Button,
+        {
+          key: 'install-wizard',
+          size: 'sm',
+          disabled: loading || typeof onWizard !== 'function',
+          onClick: typeof onWizard === 'function' ? onWizard : undefined
+        },
+        h(UiIcon, { name: 'download' }),
+        '开始安装引导'
       )
     )
   } else if (running) {
@@ -3983,6 +4155,17 @@ export function EngineTab({ status, actions, retrying, onRetry }) {
         },
         h(UiIcon, { name: 'player-play' }),
         actions.pending === 'kb.start' ? '启动中…' : '启动引擎'
+      )
+    )
+  }
+  // 已安装的托管引擎保留轻量入口，方便复查 Embedding 或重新拉起。
+  if (status.managed && status.installed === true && typeof onWizard === 'function') {
+    buttons.push(
+      h(
+        Button,
+        { key: 'rewizard', variant: 'ghost', size: 'sm', onClick: onWizard },
+        h(UiIcon, { name: 'settings' }),
+        '配置向导'
       )
     )
   }
@@ -4112,7 +4295,7 @@ export function KBPage() {
   const [params, setParams] = useSearchParams()
   const [tab, setTab] = useState(() => tabFromParams(params) ?? initialTab())
   const legacyPath = useRef(initialTab() !== 'knowledge')
-  const [wizardDismissed, setWizardDismissed] = useState(false)
+  const [wizardSession, setWizardSession] = useState('idle')
   const [offlineMessage, setOfflineMessage] = useState('')
   const [retrying, setRetrying] = useState(false)
   const [frameKey, setFrameKey] = useState(0)
@@ -4160,6 +4343,28 @@ export function KBPage() {
     lastRunning.current = status.running
   }, [status.running, reloadFrame])
 
+  // 会话锁：首次可展示时进入 active；之后 installed/running 翻转都不再卸载向导。
+  useEffect(() => {
+    setWizardSession((current) => advanceWizardSession(current, status))
+  }, [status.live, status.managed, status.installed, status.running])
+
+  // 引擎实例身份变化（kbId/readyAt 且本地指纹不一致）：清旧 WeKnora 会话并重载 iframe。
+  useEffect(() => {
+    if (syncWeKnoraInstance(status)) reloadFrame()
+  }, [status.kbId, status.readyAt, reloadFrame])
+
+  const enterKnowledge = useCallback(() => {
+    // 同源残留的旧实例 token 会让 WeKnora 撞死在登录页；进入前先清场再重载 iframe。
+    clearStaleWeKnoraSession()
+    reloadFrame()
+    setWizardSession('dismissed')
+  }, [reloadFrame])
+  const dismissWizard = useCallback(() => setWizardSession('dismissed'), [])
+  const reopenWizard = useCallback(() => {
+    changeTab('knowledge')
+    setWizardSession('active')
+  }, [changeTab])
+
   // 「重试连接」直接探测同源反代：200 说明引擎已恢复，503 则继续展示离线卡片。
   const probe = useCallback(async () => {
     setRetrying(true)
@@ -4193,7 +4398,7 @@ export function KBPage() {
     }
   }, [reloadFrame])
 
-  const showWizard = !wizardDismissed && wizardVisible(status)
+  const showWizard = wizardSession === 'active'
 
   // 三个面板常驻，只切换 display；知识库 iframe 绝不能因切 Tab 被卸载重载。
   const knowledgePane = h(
@@ -4205,8 +4410,10 @@ export function KBPage() {
     },
     knowledgeTab(status, actions, install, {
       visible: showWizard,
-      onEnter: () => setWizardDismissed(true),
-      onDismiss: () => setWizardDismissed(true),
+      onEnter: enterKnowledge,
+      onDismiss: dismissWizard,
+      onReopen: reopenWizard,
+      onOpenEngine: () => changeTab('engine'),
       engineOffline: offlineMessage !== '',
       engineOfflineMessage: offlineMessage,
       retrying,
@@ -4222,7 +4429,7 @@ export function KBPage() {
   const enginePane = h(
     'div',
     { key: 'pane-engine', className: 'kb-pane-scroll', style: { display: tab === 'engine' ? 'block' : 'none' } },
-    h(EngineTab, { status, actions, retrying, onRetry: probe })
+    h(EngineTab, { status, actions, retrying, onRetry: probe, onWizard: reopenWizard })
   )
 
   const engineAlert =
