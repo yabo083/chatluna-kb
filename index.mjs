@@ -24,6 +24,12 @@
 //   managed 用 ensureBootstrap 的结果（baseUrl + 凭据文件 + 默认知识库）。
 // - 规则单一真源：<dataDir>/rules.json 存在即优先，缺失/损坏回退 config.rules；saveRules 原子写 0600。
 //
+// 检索重排（kb_read search）：
+// - 重排服务是软引用 `ctx.get('chatluna').rerank`，绝不写进 inject；服务缺失、超时、熔断或分数
+//   不合契约时一律回退 WeKnora RRF，检索永不因此失败，插件加载也永不被阻塞。
+// - 权限（scopeFor → target/assertKb/assertKnowledgeIDs）全部先于 client.search 执行；
+//   PermissionError 在重排之前抛出，绝不被降级或吞掉。
+//
 // 安装向导（Phase 4，仅 managed-lite）：
 // - 安装器 createInstaller 负责下载/校验/解包到 <dataDir>/weknora-lite；未安装时 bootEngine 不 spawn。
 // - /kb-admin/* 提供上传与状态端点，鉴权与 /kb-proxy 一致（cookie 或 bearer）。
@@ -35,6 +41,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { Schema } from '@chatluna/schema'
 import { defineTool } from '@chatluna/tool'
 import { createClient } from './src/client.mjs'
+import { createReranker } from './src/rerank.mjs'
 import { createEngineManager } from './src/engine/manager.mjs'
 import { createSystemdController } from './src/engine/systemd.mjs'
 import { ensureBootstrap } from './src/engine/bootstrap.mjs'
@@ -275,7 +282,19 @@ export const Config = Schema.object({
       writableKbs: Schema.array(Schema.string()).default([]).description('可写库白名单，空数组=只读'),
       manageableKbs: Schema.array(Schema.string()).default([]).description('可管理（重解析/删除）库白名单')
     })
-  ).default([]).label('路由级权限分流规则')
+  ).default([]).label('路由级权限分流规则'),
+  rerank: Schema.object({
+    enabled: Schema.boolean().default(true).description('是否在 kb_read 检索中启用二次重排'),
+    model: Schema.string().default('@rerank').description('ChatLuna 重排模型地址（如 @rerank、xfyun-rerank:xop3qwen8breranker）'),
+    candidateMultiplier: Schema.natural().default(3).description('重排前候选过采样倍数（1-6）'),
+    minCandidates: Schema.natural().default(20).description('重排前最小候选数（5-50）'),
+    maxCandidates: Schema.natural().default(50).description('单次送入重排的最大候选数（10-60）'),
+    maxDocChars: Schema.natural().default(1200).description('单条候选送入重排的文本截断长度（200-4000）'),
+    timeoutMs: Schema.natural().default(3500).description('单次重排超时毫秒（500-15000），超时自动回退 RRF'),
+    maxConcurrency: Schema.natural().default(2).description('最大并发重排请求数（1-8），超出直通 RRF'),
+    failureThreshold: Schema.natural().default(3).description('连续失败触发熔断阈值（1-10）'),
+    cooldownMs: Schema.natural().default(60000).description('熔断冷却时间毫秒（5000-600000）')
+  }).default({}).label('检索重排（可选；失败自动回退 WeKnora RRF）')
 })
 
 const kbArg = Schema.string().description(
@@ -299,6 +318,7 @@ const readArgs = Schema.object({
   offset: Schema.natural().description('read: chunk offset, default 0.'),
   section: Schema.string().description('read: heading title to read exactly that section (falls back to offset when omitted).'),
   knowledge_ids: Schema.array(Schema.string()).description('search: restrict to these document ids (each must be readable).'),
+  rerank: Schema.boolean().description('search: false skips reranking for this call; true cannot override a plugin-level disabled setting.'),
   keyword: Schema.string().description('list_docs: filename/title filter.'),
   parse_status: Schema.union([Schema.const('pending'), Schema.const('processing'), Schema.const('completed'), Schema.const('failed')]).description('list_docs: parse status filter.'),
   page: Schema.natural().description('list_docs: 1-based page, default 1.'),
@@ -415,6 +435,25 @@ export function apply(ctx, config) {
     } catch {}
     return line
   }
+
+  // 软引用 ChatLuna 重排服务：未安装/未配置时 reranker 会直接失败并回退 RRF，
+  // 绝不加入强 inject，也不阻塞插件加载。
+  const reranker = createReranker({
+    config: config.rerank,
+    logger,
+    callRerank: async (query, documents, options) => {
+      const chatluna = typeof ctx.get === 'function' ? ctx.get('chatluna') : undefined
+      if (chatluna === undefined || typeof chatluna.rerank !== 'function') {
+        // Message must match the reranker's deterministic classification so a missing
+        // service opens the long circuit instead of retrying every search.
+        const error = new Error('ChatLuna rerank model unavailable: service not installed')
+        error.code = 'NoModelError'
+        throw error
+      }
+      return chatluna.rerank(query, documents, options)
+    }
+  })
+  ctx.effect(() => () => reranker.dispose())
 
   const emitStatus = () => {
     try {
@@ -571,7 +610,8 @@ export function apply(ctx, config) {
         ...config,
         baseUrl: runtime.baseUrl,
         apiKeyFile: keyFile,
-        knowledgeBaseId: kbId
+        knowledgeBaseId: kbId,
+        reranker
       })
     }
     return clientCache.client

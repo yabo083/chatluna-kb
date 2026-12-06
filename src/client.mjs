@@ -206,6 +206,7 @@ export function createClient(ctx, config) {
   const connectTimeoutMs = int(config.connectTimeoutMs, 100, 60_000, 3000)
   const uploadTimeoutMs = int(config.uploadTimeoutMs, 1000, 900_000, 180_000)
   const fetchImpl = typeof config.fetchImpl === 'function' ? config.fetchImpl : globalThis.fetch
+  const reranker = config.reranker ?? null
   const roots = [config.mediaDir, ...(config.extraRoots ?? [])].filter((p) => typeof p === 'string' && p !== '')
   const nameCache = new Map()
   const hashCache = new Map()
@@ -456,29 +457,71 @@ export function createClient(ctx, config) {
     if (text === '') throw new Error('query_text 不能为空')
     const limit = int(input.limit, 1, SEARCH_MAX, 10)
     const mode = String(input.mode ?? 'hybrid').toLowerCase()
-    const body = { query_text: text, match_count: limit }
+    // Validate before plan(): an illegal mode (direct client callers can bypass the tool
+    // schema) must never reserve a half-open probe or touch the reranker.
+    if (mode !== 'hybrid' && mode !== 'semantic' && mode !== 'keyword') {
+      throw new Error('mode 只能是 hybrid / semantic / keyword')
+    }
+    const planned = reranker?.plan(limit, mode, input.rerank) ?? null
+    // Over-sample only when the reranker actually plans to run; every skip path keeps
+    // today's exact match_count so a disabled reranker costs nothing extra.
+    const matchCount = planned?.enabled === true
+      ? Math.max(limit, Number(planned.matchCount) || 0)
+      : limit
+    const body = { query_text: text, match_count: matchCount }
     if (mode === 'semantic') body.disable_keywords_match = true
     else if (mode === 'keyword') body.disable_vector_match = true
-    else if (mode !== 'hybrid') throw new Error('mode 只能是 hybrid / semantic / keyword')
     if (Array.isArray(input.knowledge_ids) && input.knowledge_ids.length > 0) {
       body.knowledge_ids = input.knowledge_ids.map((id) => String(id).trim()).filter((id) => id !== '').slice(0, 50)
     }
     const { json } = await call(`/knowledge-bases/${encodeURIComponent(kbId)}/hybrid-search`, { method: 'POST', json: body })
-    const hits = Array.isArray(json?.data) ? json.data : []
+    const rawHits = Array.isArray(json?.data) ? json.data : []
+    let reranked
+    if (reranker === null) {
+      reranked = { hits: rawHits, meta: { reranked: false } }
+    } else {
+      try {
+        reranked = await reranker.apply(text, rawHits, limit, planned)
+      } catch {
+        // The reranker is fail-open by contract; keep kb_read.search working even if a
+        // replacement implementation breaks that contract.
+        reranked = {
+          hits: rawHits,
+          meta: { reranked: false, rerank_degraded: true, rerank_reason: 'internal_error' }
+        }
+      }
+    }
+    const hits = Array.isArray(reranked.hits) ? reranked.hits : rawHits
     const results = hits.slice(0, limit).map((hit) => {
       const content = typeof hit.content === 'string' && hit.content !== '' ? hit.content : hit.matched_content
+      const rrfScore = typeof hit.score === 'number' ? Math.round(hit.score * 1000) / 1000 : hit.score
+      const rerankScore = typeof hit.rerank_score === 'number' && Number.isFinite(hit.rerank_score)
+        ? Math.round(hit.rerank_score * 1000) / 1000
+        : undefined
       return {
         chunk_id: hit.id,
         knowledge_id: hit.knowledge_id,
         knowledge_title: clip(hit.knowledge_title, 120),
         knowledge_filename: clip(hit.knowledge_filename, 120) || undefined,
         chunk_index: hit.chunk_index,
-        score: typeof hit.score === 'number' ? Math.round(hit.score * 1000) / 1000 : hit.score,
+        score: rerankScore ?? rrfScore,
+        ...(rerankScore !== undefined ? { base_score: rrfScore, rerank_score: rerankScore } : {}),
         content: clip(content, SEARCH_HIT_CHARS),
         truncated: typeof content === 'string' && content.length > SEARCH_HIT_CHARS
       }
     })
-    return { knowledge_base_id: kbId, mode, count: results.length, results }
+    const meta = reranked.meta !== null && typeof reranked.meta === 'object' ? reranked.meta : {}
+    const reason = typeof meta.rerank_reason === 'string' && meta.rerank_reason !== '' ? meta.rerank_reason : undefined
+    return {
+      knowledge_base_id: kbId,
+      mode,
+      count: results.length,
+      results,
+      // Additive observability fields; the pre-rerank shape above is untouched.
+      reranked: meta.reranked === true,
+      rerank_degraded: meta.rerank_degraded === true,
+      ...(reason !== undefined ? { rerank_reason: reason } : {})
+    }
   }
 
   // GET /knowledge/:id/toc, falling back to a bounded client-side scan of /chunks when the
