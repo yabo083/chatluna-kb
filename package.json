@@ -1,6 +1,6 @@
 {
   "name": "chatluna-plugin-kb",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "ChatLuna v2 knowledge base plugin: WeKnora REST tools, managed weknora-lite engine and WebUI install wizard",
   "type": "module",
   "main": "index.mjs",

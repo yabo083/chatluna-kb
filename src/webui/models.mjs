@@ -586,60 +586,62 @@ export async function syncChatlunaModels(input, options = {}) {
     )
     // skipped 结果同时带 createdModelId；失败结果不带，因此只需看 createdModelId。
     const bind = options.bindKb
-    if (embedding !== undefined) {
-      if (bind === null || typeof bind !== 'object' || typeof bind.getDefaultKb !== 'function') {
-        bindWarning = '未配置默认知识库绑定能力，未绑定 Embedding 模型'
-      } else {
-        try {
-          const kb = await bind.getDefaultKb()
-          const kbId = textOf(kb?.id, ID_MAX)
-          if (kbId === '') {
-            bindWarning = '没有可绑定的默认知识库'
-          } else {
-            const bound = textOf(kb?.embeddingModelId ?? kb?.embedding_model_id, ID_MAX)
-            const boundSummary = textOf(kb?.summaryModelId ?? kb?.summary_model_id, ID_MAX)
-            const summaryId =
-              boundSummary === '' && chatModel !== undefined
-                ? textOf(chatModel.createdModelId, ID_MAX)
-                : ''
-            const vlmId =
-              (kb?.vlmEnabled === true && textOf(kb?.vlmModelId, ID_MAX) !== '') || vlmModel === undefined
-                ? ''
-                : textOf(vlmModel.createdModelId, ID_MAX)
-            if (bound === '' || summaryId !== '' || vlmId !== '') {
-              const update =
-                typeof bind.bindEmbedding === 'function'
-                  ? await bind.bindEmbedding(kbId, embedding.createdModelId, summaryId, vlmId)
-                  : { ok: true }
-              if (update !== null && typeof update === 'object' && update.ok === false) {
-                bindWarning = sanitizeMessage(update.reason ?? '绑定默认知识库失败')
-              } else {
-                if (bound === '') {
-                  boundEmbeddingModelId = embedding.createdModelId
-                  boundEmbeddingModelName = textOf(embedding.name, NAME_MAX) || embedding.modelId
-                }
-                if (summaryId !== '') {
-                  boundSummaryModelId = summaryId
-                  boundSummaryModelName = textOf(chatModel.name, NAME_MAX) || chatModel.modelId
-                }
-                if (vlmId !== '') {
-                  boundVlmModelId = vlmId
-                  boundVlmModelName = textOf(vlmModel.name, NAME_MAX) || vlmModel.modelId
-                }
-                if (bound === '' && typeof bind.persistEmbedding === 'function') {
-                  const saved = await bind.persistEmbedding(boundEmbeddingModelId)
-                  if (saved !== null && typeof saved === 'object' && saved.ok === false) {
-                    bindWarning = sanitizeMessage(saved.reason ?? 'bootstrap.json 未更新')
-                  }
+    if (bind === null || typeof bind !== 'object' || typeof bind.getDefaultKb !== 'function') {
+      if (embedding !== undefined) bindWarning = '未配置默认知识库绑定能力，未绑定 Embedding 模型'
+    } else {
+      try {
+        const kb = await bind.getDefaultKb()
+        const kbId = textOf(kb?.id, ID_MAX)
+        if (kbId === '') {
+          if (embedding !== undefined) bindWarning = '没有可绑定的默认知识库'
+        } else {
+          const bound = textOf(kb?.embeddingModelId ?? kb?.embedding_model_id, ID_MAX)
+          const boundSummary = textOf(kb?.summaryModelId ?? kb?.summary_model_id, ID_MAX)
+          const boundVlm = textOf(kb?.vlmModelId, ID_MAX)
+          const summaryId =
+            boundSummary === '' && chatModel !== undefined
+              ? textOf(chatModel.createdModelId, ID_MAX)
+              : ''
+          const vlmId =
+            (kb?.vlmEnabled === true && boundVlm !== '') || vlmModel === undefined
+              ? ''
+              : textOf(vlmModel.createdModelId, ID_MAX)
+          const embeddingId = embedding !== undefined ? textOf(embedding.createdModelId, ID_MAX) : bound
+          if ((bound === '' || summaryId !== '' || vlmId !== '') && embeddingId === '') {
+            bindWarning = '默认知识库尚未绑定 Embedding，无法绑定模型'
+          } else if (embeddingId !== '' && (bound === '' || summaryId !== '' || vlmId !== '')) {
+            const update =
+              typeof bind.bindEmbedding === 'function'
+                ? await bind.bindEmbedding(kbId, embeddingId, summaryId, vlmId)
+                : { ok: true }
+            if (update !== null && typeof update === 'object' && update.ok === false) {
+              bindWarning = sanitizeMessage(update.reason ?? '绑定默认知识库失败')
+            } else {
+              if (bound === '' && embedding !== undefined) {
+                boundEmbeddingModelId = embedding.createdModelId
+                boundEmbeddingModelName = textOf(embedding.name, NAME_MAX) || embedding.modelId
+              }
+              if (summaryId !== '') {
+                boundSummaryModelId = summaryId
+                boundSummaryModelName = textOf(chatModel.name, NAME_MAX) || chatModel.modelId
+              }
+              if (vlmId !== '') {
+                boundVlmModelId = vlmId
+                boundVlmModelName = textOf(vlmModel.name, NAME_MAX) || vlmModel.modelId
+              }
+              if (bound === '' && embedding !== undefined && typeof bind.persistEmbedding === 'function') {
+                const saved = await bind.persistEmbedding(boundEmbeddingModelId)
+                if (saved !== null && typeof saved === 'object' && saved.ok === false) {
+                  bindWarning = sanitizeMessage(saved.reason ?? 'bootstrap.json 未更新')
                 }
               }
             }
           }
-        } catch (error) {
-          bindWarning = sanitizeMessage(
-            `绑定默认知识库失败：${errorMessage(error) || '未知错误'}`
-          )
         }
+      } catch (error) {
+        bindWarning = sanitizeMessage(
+          `绑定默认知识库失败：${errorMessage(error) || '未知错误'}`
+        )
       }
     }
   }
