@@ -1,3 +1,5 @@
+import { readFile, writeFile } from 'node:fs/promises'
+
 // ChatLuna → WeKnora 模型桥接。
 //
 // 不变量（改代码前必读）：
@@ -20,8 +22,18 @@ const ROUTES_MAX = 64
 const ROUTE_MODELS_MAX = 512
 const MESSAGE_MAX = 200
 const DEFAULT_TIMEOUT_MS = 15_000
+const SYNC_MAX_ITEMS = 32
+const SYNC_CONCURRENCY = 3
 
 const IMPORT_ROLES = new Set(['embedding', 'chat', 'vlm', 'rerank'])
+
+// ChatLuna 角色 → WeKnora 模型类型。同步时用它与已有模型做幂等匹配。
+const WEKNORA_TYPE_BY_ROLE = Object.freeze({
+  embedding: 'Embedding',
+  chat: 'KnowledgeQA',
+  vlm: 'VLLM',
+  rerank: 'Rerank'
+})
 
 export class ModelBridgeError extends Error {
   constructor(code, message) {
@@ -294,6 +306,9 @@ export function findChatlunaModel(entries, input) {
           baseUrl: routeBaseUrlOf(route, wanted.role),
           dimension: dimensionOf(model),
           supportsVision: modelSupportsVision(capabilities),
+          capabilities,
+          contextWindow: safePositiveInt(model?.contextWindow),
+          maxOutputTokens: safePositiveInt(model?.maxOutputTokens),
           protocolHint: protocolHintOf(route, routeBaseUrlOf(route, wanted.role)),
           displayName:
             textOf(model.displayName, NAME_MAX) ||
@@ -324,6 +339,326 @@ function sessionTokenOf(login) {
   return typeof token === 'string' ? token.trim() : ''
 }
 
+// ---- 批量同步 -------------------------------------------------------------
+
+/** 归一化 baseUrl 用于幂等匹配：去首尾空白、去尾部斜杠、统一小写。 */
+export function normalizeModelBaseUrl(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (text === '') return ''
+  return text.replace(/\/+$/, '').toLowerCase()
+}
+
+/** ChatLuna 角色 → WeKnora 模型类型；未知角色返回空串。 */
+export function weknoraTypeForRole(role) {
+  return WEKNORA_TYPE_BY_ROLE[role] ?? ''
+}
+
+function validateSyncInput(input) {
+  if (!isPlainObject(input)) {
+    throw new ModelBridgeError('INVALID_ARGUMENT', '批量同步参数必须是对象')
+  }
+  const raw = input.items
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new ModelBridgeError('INVALID_ARGUMENT', 'items 必须是非空数组')
+  }
+  if (raw.length > SYNC_MAX_ITEMS) {
+    throw new ModelBridgeError('INVALID_ARGUMENT', `items 不能超过 ${SYNC_MAX_ITEMS} 条`)
+  }
+  const items = []
+  const seen = new Set()
+  for (let index = 0; index < raw.length; index += 1) {
+    let parsed
+    try {
+      parsed = validateImportInput(raw[index])
+    } catch (error) {
+      throw new ModelBridgeError(
+        'INVALID_ARGUMENT',
+        `items[${index}]：${errorMessage(error) || '参数无效'}`
+      )
+    }
+    const key = `${parsed.providerId}\u0000${parsed.modelId}\u0000${parsed.role}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    items.push(parsed)
+  }
+  return { items, bindDefaultKb: input.bindDefaultKb === true }
+}
+
+function existingModelKey(modelId, baseUrl, type) {
+  return [
+    typeof modelId === 'string' ? modelId.trim() : '',
+    normalizeModelBaseUrl(baseUrl),
+    typeof type === 'string' ? type.toLowerCase() : ''
+  ].join('\u0000')
+}
+
+/** 把 WeKnora 模型列表摊平成匹配索引；`name` 是导入时写下的模型 id。 */
+function toExistingModelIndex(list) {
+  const source = Array.isArray(list) ? list : Array.isArray(list?.models) ? list.models : []
+  const index = new Map()
+  for (const raw of source) {
+    if (!isPlainObject(raw)) continue
+    const modelId = textOf(raw.modelId ?? raw.name, ID_MAX)
+    if (modelId === '') continue
+    const id = textOf(raw.id, ID_MAX) || modelId
+    const key = existingModelKey(modelId, raw.baseUrl ?? raw.base_url, raw.type)
+    if (!index.has(key)) index.set(key, { id })
+  }
+  return index
+}
+
+function failedSyncResult(item, error) {
+  const code = typeof error?.code === 'string' ? error.code : ''
+  const reason = sanitizeMessage(
+    errorMessage(error) || (code !== '' ? `${code}：模型同步失败` : '模型同步失败')
+  )
+  return {
+    providerId: item.providerId,
+    modelId: item.modelId,
+    role: item.role,
+    status: 'failed',
+    reason
+  }
+}
+
+/** 同 key 的导入串行化，避免两个不同 provider 的相同模型并发重复创建。 */
+function keyedLock() {
+  const chains = new Map()
+  return (key, run) => {
+    const previous = chains.get(key) ?? Promise.resolve()
+    const next = previous.then(run, run)
+    chains.set(
+      key,
+      next.then(
+        () => undefined,
+        () => undefined
+      )
+    )
+    return next
+  }
+}
+
+/**
+ * 批量同步 ChatLuna 模型到 WeKnora。
+ *
+ * 输入 `{ items: [{ providerId, modelId, role }], bindDefaultKb?: true }`：
+ * - items 非空且 <= 32 条，按 (providerId, modelId, role) 去重；
+ * - 先读取 WeKnora 已有模型，按 `modelId + 归一化 baseUrl + 目标类型` 幂等跳过；
+ * - 单项导入失败不中断整批，并发度 <= 3；
+ * - bindDefaultKb 为 true 时，把成功/复用的 embedding 模型绑定到默认知识库，
+ *   并尝试回写 bootstrap.json。
+ *
+ * `options` 依赖注入（均由 createModelBridge 提供）：
+ * - importChatlunaModel(input) 必填，返回值至少含 `modelId`；
+ * - listWeKnoraModels() 可选，返回 WeKnora 模型数组；
+ * - findModel(input) 可选，默认用 options.entries + findChatlunaModel；
+ * - bindKb：{ getDefaultKb, bindEmbedding, persistEmbedding }，默认知识库绑定钩子。
+ *
+ * @returns {Promise<{total: number, imported: number, skipped: number, failed: number,
+ *   boundEmbeddingModelId: string|null,
+ *   results: Array<{providerId: string, modelId: string, role: string, status: string,
+ *     createdModelId?: string, reason?: string}>,
+ *   bindWarning?: string}>}
+ */
+export async function syncChatlunaModels(input, options = {}) {
+  const { items, bindDefaultKb } = validateSyncInput(input)
+  const importChatlunaModel = options.importChatlunaModel
+  if (typeof importChatlunaModel !== 'function') {
+    throw new ModelBridgeError('INVALID_ARGUMENT', '缺少模型导入实现')
+  }
+  const listWeKnoraModels =
+    typeof options.listWeKnoraModels === 'function' ? options.listWeKnoraModels : null
+  const resolveModel =
+    typeof options.findModel === 'function'
+      ? options.findModel
+      : (item) => findChatlunaModel(Array.isArray(options.entries) ? options.entries : [], item)
+
+  let existing = new Map()
+  if (listWeKnoraModels !== null) {
+    try {
+      existing = toExistingModelIndex(await listWeKnoraModels())
+    } catch (error) {
+      // 列表失败不阻断同步：按“无已有模型”继续，最坏由 WeKnora 侧冲突兜底。
+      options.logger?.warn?.(`models: cannot list WeKnora models for sync: ${sanitizeMessage(errorMessage(error))}`)
+      existing = new Map()
+    }
+  }
+
+  const withKeyLock = keyedLock()
+  const processItem = async (item) => {
+    let found
+    try {
+      found = resolveModel(item)
+    } catch (error) {
+      return failedSyncResult(item, error)
+    }
+    if (found === null || found === undefined) {
+      return failedSyncResult(
+        item,
+        new ModelBridgeError('MODEL_NOT_FOUND', 'ChatLuna 中找不到该模型配置')
+      )
+    }
+    const targetType = weknoraTypeForRole(item.role)
+    const displayName = textOf(found.displayName, NAME_MAX) || item.modelId
+    const key = existingModelKey(item.modelId, found.baseUrl ?? '', targetType)
+    return withKeyLock(key, async () => {
+      const hit = existing.get(key)
+      if (hit !== undefined) {
+        return {
+          providerId: item.providerId,
+          modelId: item.modelId,
+          role: item.role,
+          status: 'skipped',
+          createdModelId: hit.id,
+          name: displayName,
+          reason: '知识库已存在相同模型'
+        }
+      }
+      try {
+        const result = await importChatlunaModel(item)
+        const createdModelId = textOf(result?.modelId ?? result?.id, ID_MAX)
+        if (createdModelId === '') {
+          throw new ModelBridgeError('IMPORT_FAILED', '模型同步失败：未返回模型 id')
+        }
+        existing.set(key, { id: createdModelId })
+        return {
+          providerId: item.providerId,
+          modelId: item.modelId,
+          role: item.role,
+          status: 'imported',
+          createdModelId,
+          name: displayName
+        }
+      } catch (error) {
+        return failedSyncResult(item, error)
+      }
+    })
+  }
+
+  const results = new Array(items.length)
+  let cursor = 0
+  const worker = async () => {
+    for (;;) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      results[index] = await processItem(items[index])
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(SYNC_CONCURRENCY, items.length) }, () => worker())
+  )
+
+  let imported = 0
+  let skipped = 0
+  let failed = 0
+  for (const result of results) {
+    if (result.status === 'imported') imported += 1
+    else if (result.status === 'skipped') skipped += 1
+    else failed += 1
+  }
+
+  let boundEmbeddingModelId = null
+  let boundEmbeddingModelName = ''
+  let boundSummaryModelId = null
+  let boundSummaryModelName = ''
+  let bindWarning
+  if (bindDefaultKb) {
+    const embedding = results.find(
+      (result) =>
+        result.role === 'embedding' &&
+        typeof result.createdModelId === 'string' &&
+        result.createdModelId !== ''
+    )
+    const chatModel = results.find(
+      (result) =>
+        (result.role === 'chat' || result.role === 'vlm') &&
+        typeof result.createdModelId === 'string' &&
+        result.createdModelId !== ''
+    )
+    // skipped 结果同时带 createdModelId；失败结果不带，因此只需看 createdModelId。
+    const bind = options.bindKb
+    if (embedding !== undefined) {
+      if (bind === null || typeof bind !== 'object' || typeof bind.getDefaultKb !== 'function') {
+        bindWarning = '未配置默认知识库绑定能力，未绑定 Embedding 模型'
+      } else {
+        try {
+          const kb = await bind.getDefaultKb()
+          const kbId = textOf(kb?.id, ID_MAX)
+          if (kbId === '') {
+            bindWarning = '没有可绑定的默认知识库'
+          } else {
+            const bound = textOf(kb?.embeddingModelId ?? kb?.embedding_model_id, ID_MAX)
+            const boundSummary = textOf(kb?.summaryModelId ?? kb?.summary_model_id, ID_MAX)
+            const summaryId =
+              boundSummary === '' && chatModel !== undefined
+                ? textOf(chatModel.createdModelId, ID_MAX)
+                : ''
+            if (bound === '' || summaryId !== '') {
+              const update =
+                typeof bind.bindEmbedding === 'function'
+                  ? await bind.bindEmbedding(kbId, embedding.createdModelId, summaryId)
+                  : { ok: true }
+              if (update !== null && typeof update === 'object' && update.ok === false) {
+                bindWarning = sanitizeMessage(update.reason ?? '绑定默认知识库失败')
+              } else {
+                if (bound === '') {
+                  boundEmbeddingModelId = embedding.createdModelId
+                  boundEmbeddingModelName = textOf(embedding.name, NAME_MAX) || embedding.modelId
+                }
+                if (summaryId !== '') {
+                  boundSummaryModelId = summaryId
+                  boundSummaryModelName = textOf(chatModel.name, NAME_MAX) || chatModel.modelId
+                }
+                if (bound === '' && typeof bind.persistEmbedding === 'function') {
+                  const saved = await bind.persistEmbedding(boundEmbeddingModelId)
+                  if (saved !== null && typeof saved === 'object' && saved.ok === false) {
+                    bindWarning = sanitizeMessage(saved.reason ?? 'bootstrap.json 未更新')
+                  }
+                }
+              }
+            }
+          }
+        } catch (error) {
+          bindWarning = sanitizeMessage(
+            `绑定默认知识库失败：${errorMessage(error) || '未知错误'}`
+          )
+        }
+      }
+    }
+  }
+
+  const result = {
+    total: items.length,
+    imported,
+    skipped,
+    failed,
+    boundEmbeddingModelId,
+    boundEmbeddingModelName,
+    boundSummaryModelId,
+    boundSummaryModelName,
+    results
+  }
+  if (bindWarning !== undefined) result.bindWarning = bindWarning
+  return result
+}
+
+/** 正整数读取；超出安全范围/非正数返回 null，避免把脏配置写进引擎。 */
+function safePositiveInt(value) {
+  const n = Number(value)
+  return Number.isSafeInteger(n) && n > 0 ? n : null
+}
+
+/** ChatLuna 能力 → WeKnora spec.input 白名单。 */
+function modelInputs(capabilities) {
+  const lower = (Array.isArray(capabilities) ? capabilities : [])
+    .map((item) => (typeof item === 'string' ? item.toLowerCase() : ''))
+  const inputs = ['text']
+  if (lower.some((item) => item === 'vision' || item === 'vlm')) inputs.push('image')
+  if (lower.some((item) => item === 'audio' || item === 'listen')) inputs.push('audio')
+  return inputs
+}
+
 /** POST body 构造单独导出，测试可以断言明文 key 只出现在 parameters.api_key。 */
 export function buildModelCreateBody({
   role,
@@ -333,7 +668,10 @@ export function buildModelCreateBody({
   displayName,
   dimension,
   supportsVision = false,
-  protocolHint = ''
+  protocolHint = '',
+  capabilities = [],
+  contextWindow = null,
+  maxOutputTokens = null
 }) {
   const embedding = role === 'embedding'
   const chat = role === 'chat'
@@ -351,12 +689,12 @@ export function buildModelCreateBody({
     type: embedding ? 'Embedding' : chat ? 'KnowledgeQA' : rerank ? 'Rerank' : 'VLLM',
     source: 'remote',
     description: embedding
-      ? '从 ChatLuna 复制的 Embedding 模型'
+      ? '从 ChatLuna 同步的 Embedding 模型'
       : chat
-        ? '从 ChatLuna 复制的对话模型'
+        ? '从 ChatLuna 同步的对话模型'
         : rerank
-          ? '从 ChatLuna 复制的 ReRank 模型'
-          : '从 ChatLuna 复制的视觉模型',
+          ? '从 ChatLuna 同步的 ReRank 模型'
+          : '从 ChatLuna 同步的视觉模型',
     parameters: {
       base_url: textOf(baseUrl, URL_MAX),
       api_key: typeof apiKey === 'string' ? apiKey : '',
@@ -368,6 +706,29 @@ export function buildModelCreateBody({
     body.parameters.embedding_parameters = { dimension }
   }
   if (supportsVision || role === 'vlm') body.parameters.supports_vision = true
+  // 保留 ChatLuna 的能力元数据：WeKnora 模型响应从 parameters.spec 重建
+  // input/context_window/max_output_tokens/reasoning，否则导入后能力全丢。
+  const ctxWindow = safePositiveInt(contextWindow)
+  const outputTokens = safePositiveInt(maxOutputTokens)
+  if (ctxWindow !== null) {
+    body.parameters.context_window = ctxWindow
+    body.parameters.spec = { ...(body.parameters.spec ?? {}), context_window: ctxWindow }
+  }
+  if (outputTokens !== null) {
+    body.parameters.max_output_tokens = outputTokens
+    body.parameters.spec = { ...(body.parameters.spec ?? {}), max_output_tokens: outputTokens }
+  }
+  if (chat || role === 'vlm') {
+    const inputs = modelInputs(capabilities)
+    const reasoning = (Array.isArray(capabilities) ? capabilities : []).some(
+      (item) => typeof item === 'string' && item.toLowerCase() === 'reasoning'
+    )
+    body.parameters.spec = {
+      ...(body.parameters.spec ?? {}),
+      input: inputs,
+      ...(reasoning ? { reasoning: true } : {})
+    }
+  }
   return body
 }
 
@@ -379,8 +740,11 @@ export function buildModelCreateBody({
  *   fetchImpl?: typeof fetch,
  *   timeoutMs?: number,
  *   logger?: { warn?: Function, error?: Function },
- *   onChange?: () => void
+ *   onChange?: () => void,
+ *   bootstrapFile?: string,
+ *   defaultKbId?: string
  * }} options
+ * `bootstrapFile` 指向 <dataDir>/bootstrap.json；`defaultKbId` 可覆盖从 bootstrap 读取的默认知识库。
  */
 export function createModelBridge(options = {}) {
   const ctx = options.ctx
@@ -394,6 +758,12 @@ export function createModelBridge(options = {}) {
     Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
       ? Math.trunc(Number(options.timeoutMs))
       : DEFAULT_TIMEOUT_MS
+  const bootstrapFile =
+    typeof options.bootstrapFile === 'string' && options.bootstrapFile.trim() !== ''
+      ? options.bootstrapFile.trim()
+      : ''
+  const configuredKbId =
+    typeof options.defaultKbId === 'string' ? options.defaultKbId.trim() : ''
 
   const entries = () => {
     try {
@@ -469,7 +839,7 @@ export function createModelBridge(options = {}) {
       throw new ModelBridgeError('MODEL_NOT_FOUND', 'ChatLuna 中找不到该模型配置')
     }
     if (found.baseUrl === '') {
-      throw new ModelBridgeError('MODEL_NOT_FOUND', '该模型路由缺少 baseURL，无法复制')
+      throw new ModelBridgeError('MODEL_NOT_FOUND', '该模型路由缺少 baseURL，无法同步')
     }
 
     let materializedConfig
@@ -504,6 +874,9 @@ export function createModelBridge(options = {}) {
       displayName: found.displayName,
       dimension: found.dimension,
       supportsVision: found.supportsVision,
+      capabilities: found.capabilities,
+      contextWindow: found.contextWindow,
+      maxOutputTokens: found.maxOutputTokens,
       protocolHint: found.protocolHint
     })
 
@@ -513,7 +886,7 @@ export function createModelBridge(options = {}) {
     } catch (error) {
       throw new ModelBridgeError(
         'IMPORT_FAILED',
-        sanitizeMessage(`复制模型失败：${errorMessage(error)}`, secrets)
+        sanitizeMessage(`同步模型失败：${errorMessage(error)}`, secrets)
       )
     }
     if (!response.res.ok) {
@@ -521,13 +894,13 @@ export function createModelBridge(options = {}) {
         response.res.status === 409 ? 'CONFLICT' : response.res.status >= 500 ? 'IMPORT_FAILED' : 'INVALID_ARGUMENT'
       throw new ModelBridgeError(
         code,
-        sanitizeMessage(`复制模型失败：HTTP ${response.res.status} ${clip(response.text, 160)}`, secrets)
+        sanitizeMessage(`同步模型失败：HTTP ${response.res.status} ${clip(response.text, 160)}`, secrets)
       )
     }
     const payload = response.json?.data ?? response.json ?? {}
     const id = payload?.id ?? payload?.model_id ?? response.json?.id
     if (id === undefined || id === null || String(id).trim() === '') {
-      throw new ModelBridgeError('IMPORT_FAILED', '复制模型失败：WeKnora 未返回模型 id')
+      throw new ModelBridgeError('IMPORT_FAILED', '同步模型失败：WeKnora 未返回模型 id')
     }
     const declaredDimension = Number(payload?.parameters?.embedding_parameters?.dimension ?? payload?.dimension)
     const result = {
@@ -577,6 +950,13 @@ export function createModelBridge(options = {}) {
         if (source !== '') item.source = source
         const status = textOf(raw.status, CAPABILITY_MAX)
         if (status !== '') item.status = status
+        const displayName = textOf(raw.display_name ?? raw.displayName, NAME_MAX)
+        if (displayName !== '') item.displayName = displayName
+        const baseUrl = textOf(
+          raw.parameters?.base_url ?? raw.base_url ?? raw.baseUrl,
+          URL_MAX
+        )
+        if (baseUrl !== '') item.baseUrl = baseUrl
         if (typeof raw.is_default === 'boolean') item.is_default = raw.is_default
         out.push(item)
         if (out.length >= MODELS_MAX) break
@@ -588,5 +968,105 @@ export function createModelBridge(options = {}) {
     }
   }
 
-  return { listChatlunaModels, importChatlunaModel, listWeKnoraModels }
+  const readBootstrap = async () => {
+    if (bootstrapFile === '') return null
+    try {
+      const raw = await readFile(bootstrapFile, 'utf8')
+      const parsed = JSON.parse(raw)
+      return isPlainObject(parsed) ? parsed : null
+    } catch {
+      return null
+    }
+  }
+
+  const getDefaultKb = async () => {
+    const token = await tokenOf()
+    const { res, json } = await request('GET', '/api/v1/knowledge-bases', { token })
+    if (!res.ok) {
+      throw new ModelBridgeError('IMPORT_FAILED', `读取默认知识库失败：HTTP ${res.status}`)
+    }
+    const list = parseList(json).filter((item) => isPlainObject(item) && item.id !== undefined)
+    const persisted = await readBootstrap()
+    const wanted = configuredKbId !== '' ? configuredKbId : textOf(persisted?.kbId, ID_MAX)
+    let kb = null
+    if (wanted !== '') {
+      kb = list.find((item) => String(item.id) === wanted) ?? null
+    }
+    if (kb === null) kb = list[0] ?? null
+    if (kb === null) return null
+    return {
+      id: textOf(kb.id, ID_MAX),
+      name: textOf(kb.name, NAME_MAX),
+      embeddingModelId: textOf(kb.embedding_model_id ?? kb.embeddingModelId, ID_MAX),
+      summaryModelId: textOf(kb.summary_model_id ?? kb.summaryModelId, ID_MAX)
+    }
+  }
+
+  const bindDefaultKbEmbedding = async (kbId, modelId, summaryModelId = '') => {
+    const token = await tokenOf()
+    // 走 PATCH：UpdateKnowledgeBase（PUT）要求 name 必填且不接收 embedding_model_id；
+    // PatchKnowledgeBase 明确支持只改 embedding_model_id / summary_model_id。
+    const body = { embedding_model_id: modelId }
+    if (summaryModelId !== '') body.summary_model_id = summaryModelId
+    const { res, text } = await request(
+      'PATCH',
+      `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}`,
+      { token, body }
+    )
+    if (!res.ok) {
+      return { ok: false, reason: `绑定默认知识库失败：HTTP ${res.status} ${clip(text, 160)}` }
+    }
+    return { ok: true }
+  }
+
+  const persistBootstrapEmbedding = async (modelId) => {
+    if (bootstrapFile === '') {
+      return { ok: false, reason: '未配置 bootstrap.json 路径，未写入' }
+    }
+    let previous
+    try {
+      const raw = await readFile(bootstrapFile, 'utf8')
+      previous = JSON.parse(raw)
+      if (!isPlainObject(previous)) throw new Error('内容不是 JSON 对象')
+    } catch (error) {
+      return {
+        ok: false,
+        reason: `bootstrap.json 未更新：${sanitizeMessage(errorMessage(error))}`
+      }
+    }
+    const record = {
+      ...previous,
+      embeddingModelId: modelId,
+      updatedAt: new Date().toISOString()
+    }
+    try {
+      await writeFile(bootstrapFile, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
+    } catch (error) {
+      return {
+        ok: false,
+        reason: `bootstrap.json 未更新：${sanitizeMessage(errorMessage(error))}`
+      }
+    }
+    return { ok: true }
+  }
+
+  const syncChatlunaModelsInBridge = (input) =>
+    syncChatlunaModels(input, {
+      importChatlunaModel,
+      listWeKnoraModels,
+      findModel: (item) => findChatlunaModel(entries(), item),
+      logger,
+      bindKb: {
+        getDefaultKb,
+        bindEmbedding: bindDefaultKbEmbedding,
+        persistEmbedding: persistBootstrapEmbedding
+      }
+    })
+
+  return {
+    listChatlunaModels,
+    importChatlunaModel,
+    listWeKnoraModels,
+    syncChatlunaModels: syncChatlunaModelsInBridge
+  }
 }

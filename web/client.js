@@ -126,9 +126,9 @@ const INSTALL_UPLOAD_URL = '/kb-admin/install/upload'
 
 const WIZARD_STEPS = [
   { key: 'mode', label: '选择模式' },
-  { key: 'install', label: '安装引擎' },
-  { key: 'embedding', label: 'Embedding' },
-  { key: 'done', label: '完成' }
+  { key: 'install', label: '安装并启动' },
+  { key: 'sync', label: '同步模型' },
+  { key: 'done', label: '准备就绪' }
 ]
 
 const INSTALL_STATE_LABELS = {
@@ -139,6 +139,7 @@ const INSTALL_STATE_LABELS = {
   verifying: '校验中',
   extracting: '解压中',
   installing: '安装中',
+  installing_deps: '补齐 OCR 组件中',
   starting: '启动中',
   installed: '已安装',
   failed: '失败',
@@ -1279,7 +1280,7 @@ function engineOfflineCard(status, actions, options) {
   )
 }
 
-// ---- 从 ChatLuna 复制模型配置 ---------------------------------------------
+// ---- 从 ChatLuna 同步模型配置 ---------------------------------------------
 // 列表只来自服务端脱敏元数据；页面从不接收、保存或展示 API Key。
 const MODEL_TYPE_LABELS = {
   chat: '对话模型',
@@ -1288,9 +1289,12 @@ const MODEL_TYPE_LABELS = {
   rerank: 'ReRank 模型'
 }
 const MODEL_TYPE_ORDER = ['chat', 'embedding', 'vlm', 'rerank']
+const MODEL_ROLE_LABELS = { chat: '对话', embedding: 'Embedding', vlm: 'VLM', rerank: 'ReRank' }
+const MODEL_GROUP_LIMIT = 5
+const MODEL_SYNC_LIMIT = 32
 
 function modelRoleLabel(role) {
-  return role === 'vlm' ? 'VLM' : role === 'chat' ? '对话' : role === 'rerank' ? 'ReRank' : 'Embedding'
+  return MODEL_ROLE_LABELS[role] ?? 'Embedding'
 }
 
 function importRolesFor(item) {
@@ -1305,8 +1309,64 @@ function shortenUrl(value, max = 52) {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`
 }
 
+/** ChatLuna 侧模型标识：脱敏卡片可能用 modelId、name 或 id 作为唯一键。 */
+function modelIdOf(item) {
+  return textOf(item?.modelId) || textOf(item?.name) || textOf(item?.id)
+}
+
+function modelBaseUrlOf(item) {
+  return textOf(item?.baseUrl) || textOf(item?.base_url)
+}
+
 function modelSelectionKey(item) {
   return `${item?.providerId ?? ''}\u0000${item?.modelId ?? ''}\u0000${item?.type ?? ''}`
+}
+
+/** baseUrl 归一化：去空白、去尾斜杠、主机与路径大小写不敏感。 */
+export function normalizeModelBaseUrl(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (text === '') return ''
+  return text.replace(/\/+$/, '').toLowerCase()
+}
+
+/** 知识库里已有模型的匹配键：modelId + baseUrl + type。 */
+/** WeKnora 后端类型 → 前端角色；ChatLuna 卡片本身已是 chat/vlm/embedding/rerank。 */
+export function canonicalModelRole(value) {
+  const role = textOf(value).toLowerCase()
+  if (role === 'knowledgeqa' || role === 'knowledge_qa' || role === 'qa' || role === 'chat') return 'chat'
+  if (role === 'embedding') return 'embedding'
+  if (role === 'vllm' || role === 'vlm') return 'vlm'
+  if (role === 'rerank') return 'rerank'
+  return role
+}
+
+function modelTargetKey(item, role = '') {
+  return `${modelIdOf(item)}\u0000${normalizeModelBaseUrl(modelBaseUrlOf(item))}\u0000${
+    canonicalModelRole(role || textOf(item?.type))
+  }`
+}
+
+/** 把 `kb.models.weknora` 的返回（数组或 {models}）摊平成可匹配的键集合。 */
+export function syncedModelKeys(value) {
+  const list = Array.isArray(value) ? value : Array.isArray(value?.models) ? value.models : []
+  const keys = new Set()
+  for (const item of list) {
+    if (item === null || typeof item !== 'object') continue
+    const role = textOf(item.role) || textOf(item.type)
+    const key = modelTargetKey(item, role)
+    if (modelIdOf(item) !== '') keys.add(key)
+  }
+  return keys
+}
+
+function keySetOf(value) {
+  if (value instanceof Set) return value
+  return new Set(Array.isArray(value) ? value : [])
+}
+
+/** 工作站/向导共用的已同步判定；role 缺省时用卡片自身的 type。 */
+export function modelIsSynced(item, role, syncedKeys) {
+  return keySetOf(syncedKeys).has(modelTargetKey(item, role || textOf(item?.type)))
 }
 
 const MODEL_FILTER_LABELS = {
@@ -1315,7 +1375,6 @@ const MODEL_FILTER_LABELS = {
   vlm: 'VLM',
   rerank: 'ReRank'
 }
-const MODEL_GROUP_LIMIT = 5
 
 const providerGroupOf = (item) => {
   const label = typeof item?.providerLabel === 'string' ? item.providerLabel.trim() : ''
@@ -1332,17 +1391,62 @@ export function modelProviderLabel(value) {
   return stripped === '' ? raw : stripped
 }
 
+function roleFor(item, roles) {
+  const key = modelSelectionKey(item)
+  const requested = typeof roles === 'object' && roles !== null ? roles[key] : undefined
+  return importRolesFor(item).includes(requested) ? requested : item.type
+}
+
+/** 已选统计：按实际同步角色（VLM 切换后计入 VLM）分类。 */
+export function syncSelectionSummary(models, selectedKeys, roles = {}) {
+  const list = Array.isArray(models) ? models : []
+  const chosen = keySetOf(selectedKeys)
+  const counts = { chat: 0, embedding: 0, vlm: 0, rerank: 0 }
+  for (const item of list) {
+    if (!chosen.has(modelSelectionKey(item))) continue
+    const role = roleFor(item, roles)
+    if (counts[role] !== undefined) counts[role] += 1
+  }
+  const total = MODEL_TYPE_ORDER.reduce((sum, role) => sum + counts[role], 0)
+  const parts = MODEL_TYPE_ORDER.filter((role) => counts[role] > 0).map(
+    (role) => `${MODEL_ROLE_LABELS[role]} ${counts[role]}`
+  )
+  return {
+    total,
+    counts,
+    label: total === 0 ? '请选择要同步的模型' : `已选 ${total} 个（${parts.join(' · ')}）`
+  }
+}
+
+/** 推荐预选：一个未同步的 Embedding + 一个未同步的对话/多模态模型。 */
+export function recommendModelKeys(models, syncedKeys = []) {
+  const list = Array.isArray(models) ? models.filter((item) => item !== null && typeof item === 'object') : []
+  const ready = (item) => importRolesFor(item).length > 0 && !modelIsSynced(item, item.type, syncedKeys)
+  const embedding = list.find((item) => item.type === 'embedding' && ready(item))
+  const chat =
+    list.find((item) => item.type === 'chat' && item.supportsVision === true && ready(item)) ??
+    list.find((item) => item.type === 'chat' && ready(item)) ??
+    list.find((item) => item.type === 'vlm' && ready(item))
+  return [embedding, chat].filter((item) => item !== undefined).map(modelSelectionKey)
+}
+
 /**
- * 模型复制列表的搜索/类型筛选/厂商分组（纯函数，SSR 与单测共用）。
+ * 模型同步列表的搜索/类型筛选/厂商分组（纯函数，SSR 与单测共用）。
  * - 类型计数与 chips 基于完整目录，只展示有模型的类型；
- * - 每个厂商默认最多 5 行；选中项所在厂商自动展开到选中行，保证始终可见。
+ * - 每个厂商默认最多 5 行；已勾选行自动展开到可见范围。
  * @returns {{matched: object[], counts: Record<string, number>, typeOptions: object[], activeType: string, groups: object[], empty: boolean}}
  */
 export function modelCopyReport(models, options = {}) {
   const list = Array.isArray(models) ? models.filter((item) => item !== null && typeof item === 'object') : []
   const query = typeof options.query === 'string' ? options.query.trim() : ''
   const requestedType = typeof options.type === 'string' && options.type !== '' ? options.type : 'all'
-  const selectedKey = typeof options.selectedKey === 'string' ? options.selectedKey : ''
+  const selectedKeys =
+    Array.isArray(options.selectedKeys) && options.selectedKeys.length > 0
+      ? options.selectedKeys
+      : typeof options.selectedKey === 'string' && options.selectedKey !== ''
+        ? [options.selectedKey]
+        : []
+  const selectedSet = keySetOf(selectedKeys)
   const expanded = options.expanded !== null && typeof options.expanded === 'object' ? options.expanded : {}
   const matched =
     query === ''
@@ -1374,7 +1478,7 @@ export function modelCopyReport(models, options = {}) {
   }
   const groups = []
   for (const [key, items] of groupMap) {
-    const selectedIndex = items.findIndex((item) => modelSelectionKey(item) === selectedKey)
+    const selectedIndex = items.findIndex((item) => selectedSet.has(modelSelectionKey(item)))
     const isExpanded = expanded[key] === true
     const limit = isExpanded
       ? items.length
@@ -1386,6 +1490,7 @@ export function modelCopyReport(models, options = {}) {
       key,
       label: modelProviderLabel(key),
       items: visible,
+      allItems: items,
       total: items.length,
       hidden: items.length - visible.length,
       expanded: isExpanded,
@@ -1395,583 +1500,643 @@ export function modelCopyReport(models, options = {}) {
   return { matched, counts, typeOptions, activeType, groups, empty: typed.length === 0 }
 }
 
+/** 后端脱敏滤网之外再收窄一次：失败原因里绝不回显疑似密钥。 */
+export function sanitizeSyncReason(value) {
+  let text = typeof value === 'string' ? value : textOf(value?.message)
+  text = text
+    .replace(/(?:sk|api|key)[-_]?[A-Za-z0-9]{8,}/gi, '••••')
+    .replace(/Bearer\s+\S+/gi, 'Bearer ••••')
+    .replace(/api[_-]?key\s*[=:]\s*\S+/gi, 'apiKey=••••')
+  return text.length > 160 ? `${text.slice(0, 159)}…` : text
+}
+
+/** 批量同步响应归一化：兼容 {result}、{summary} 与直接返回三种形状。 */
+export function syncBatchOutcome(response, items = []) {
+  const data =
+    response?.result !== undefined && response.result !== null
+      ? response.result
+      : response?.summary !== undefined && response.summary !== null
+        ? response.summary
+        : response
+  const source = data !== null && typeof data === 'object' ? data : {}
+  const results = Array.isArray(source.results)
+    ? source.results.filter((item) => item !== null && typeof item === 'object')
+    : []
+  const statusOf = (item) => textOf(item.status).toLowerCase()
+  const count = (...names) => results.filter((item) => names.includes(statusOf(item))).length
+  const imported = finite(source.imported) ?? count('imported', 'created', 'synced', 'ok', 'success')
+  const skipped = finite(source.skipped) ?? count('skipped', 'exists', 'existed')
+  const failed = finite(source.failed) ?? count('failed', 'error')
+  return {
+    total: finite(source.total) ?? (items.length > 0 ? items.length : results.length),
+    imported,
+    skipped,
+    failed,
+    boundEmbeddingModelId: textOf(source.boundEmbeddingModelId) || '',
+    boundEmbeddingModelName: textOf(source.boundEmbeddingModelName) || '',
+    boundSummaryModelId: textOf(source.boundSummaryModelId) || '',
+    boundSummaryModelName: textOf(source.boundSummaryModelName) || '',
+    results
+  }
+}
+
+export function syncOutcomeLabel(summary) {
+  if (summary === null || typeof summary !== 'object') return ''
+  const imported = finite(summary.imported) ?? 0
+  const skipped = finite(summary.skipped) ?? 0
+  const failed = finite(summary.failed) ?? 0
+  return `同步完成：成功 ${imported} 个 · 跳过 ${skipped} 个（已存在） · 失败 ${failed} 个`
+}
+
 /**
- * 纯渲染层：所有状态与请求都在 ModelCopyPanel 里，便于 SSR 桩测试直接喂模型。
+ * 批量同步后的本地状态折叠（纯函数）：成功/跳过的项取消勾选并点亮已同步，
+ * 失败项保留勾选并写入脱敏原因。全成功时由调用方决定是否自动进入下一步。
+ */
+export function applySyncOutcome(state, items, response) {
+  const models = Array.isArray(state?.models) ? state.models : []
+  const roles = state?.roles !== null && typeof state?.roles === 'object' ? state.roles : {}
+  const nextSynced = new Set(keySetOf(state?.syncedKeys))
+  const remaining = new Set(keySetOf(state?.selectedKeys))
+  const itemErrors = {}
+  const successes = []
+  const findings = syncBatchOutcome(response, items)
+  const results =
+    findings.results.length > 0
+      ? findings.results
+      : findings.failed === 0
+        ? items.map((item) => ({ ...item, status: 'imported' }))
+        : []
+  const summary = results === findings.results ? findings : { ...findings, results }
+  for (const item of items) {
+    const match = results.find(
+      (entry) =>
+        textOf(entry.providerId) === textOf(item.providerId) &&
+        textOf(entry.modelId) === textOf(item.modelId) &&
+        textOf(entry.role) === textOf(item.role)
+    )
+    if (match === undefined) continue
+    const model = models.find(
+      (candidate) =>
+        textOf(candidate.providerId) === textOf(item.providerId) &&
+        textOf(candidate.modelId) === textOf(item.modelId) &&
+        roleFor(candidate, roles) === item.role
+    )
+    if (model === undefined) continue
+    const status = textOf(match.status).toLowerCase()
+    if (status === 'skipped' || status === 'exists' || status === 'existed') {
+      remaining.delete(modelSelectionKey(model))
+      nextSynced.add(modelTargetKey(model, item.role))
+      successes.push(item)
+    } else if (
+      status === 'imported' ||
+      status === 'created' ||
+      status === 'synced' ||
+      status === 'ok' ||
+      status === 'success'
+    ) {
+      remaining.delete(modelSelectionKey(model))
+      nextSynced.add(modelTargetKey(model, item.role))
+      successes.push(item)
+    } else {
+      itemErrors[modelSelectionKey(model)] = sanitizeSyncReason(match.reason || match.error || '同步失败')
+    }
+  }
+  return {
+    summary,
+    syncedKeys: [...nextSynced],
+    selectedKeys: [...remaining],
+    itemErrors,
+    successes,
+    complete: summary.failed === 0 && successes.length === items.length
+  }
+}
+
+/**
+ * 纯渲染层：多选同步工作台，弹窗与向导共用。
  * @param {{
- *   open: boolean,
- *   layout?: 'workbench'|'card',
+ *   layout?: 'workbench'|'wizard',
  *   state: 'idle'|'loading'|'ready'|'error',
  *   models: Array<object>,
  *   error?: string,
- *   selectedKey?: string,
+ *   selectedKeys?: string[],
+ *   roles?: object,
+ *   syncedKeys?: string[]|Set<string>,
  *   query?: string,
  *   type?: string,
  *   expanded?: object,
- *   importing?: boolean,
- *   copyError?: string,
- *   result?: object|null,
- *   onToggle?: Function,
+ *   syncing?: boolean,
+ *   syncProgress?: {done: number, total: number},
+ *   syncSummary?: object|null,
+ *   syncError?: string,
+ *   itemErrors?: object,
+ *   bindDefaultKb?: boolean,
  *   onLoad?: Function,
- *   onSelect?: Function,
+ *   onToggle?: Function,
+ *   onGroupSelect?: Function,
+ *   onClear?: Function,
+ *   onRoleChange?: Function,
  *   onQueryChange?: Function,
  *   onTypeChange?: Function,
  *   onToggleGroup?: Function,
- *   onCopy?: Function
+ *   onSync?: Function,
+ *   onClose?: Function,
+ *   onSkip?: Function
  * }} m
  */
 export function modelCopyView(m = {}) {
   const models = Array.isArray(m.models) ? m.models : []
-  const selectedKey = typeof m.selectedKey === 'string' ? m.selectedKey : ''
-  const selected = models.find((item) => modelSelectionKey(item) === selectedKey) ?? null
+  const selectedKeys = Array.isArray(m.selectedKeys) ? m.selectedKeys : []
+  const selectedSet = keySetOf(selectedKeys)
+  const roles = m.roles !== null && typeof m.roles === 'object' ? m.roles : {}
+  const synced = keySetOf(m.syncedKeys)
   const query = typeof m.query === 'string' ? m.query : ''
   const report = modelCopyReport(models, {
     query,
     type: m.type,
     expanded: m.expanded,
-    selectedKey
+    selectedKeys
   })
-  const selectedRoles = selected === null ? [] : importRolesFor(selected)
-  const activeImportRole = selectedRoles.includes(m.importRole) ? m.importRole : selected?.type
-  const result = m.result !== null && typeof m.result === 'object' ? m.result : null
-  const workbench = m.layout === 'workbench'
-  const open = workbench ? true : m.open === true
+  const summary = syncSelectionSummary(models, selectedKeys, roles)
+  const total = summary.total
+  const wizard = m.layout === 'wizard'
   const state = typeof m.state === 'string' ? m.state : 'idle'
   const loadLabel = state === 'loading' ? '刷新中…' : '刷新'
-  const fullLabel = (item) =>
-    `${item.providerLabel || item.providerId || '—'} · ${item.modelId || '—'}`
-  const roleLabel = (role) => (role === 'vlm' ? '仅作为视觉模型' : '对话模型（含视觉）')
+  const fullLabel = (item) => `${item.providerLabel || item.providerId || '—'} · ${item.modelId || '—'}`
+  const syncResult = m.syncSummary !== null && typeof m.syncSummary === 'object' ? m.syncSummary : null
+  const progress = m.syncProgress !== null && typeof m.syncProgress === 'object' ? m.syncProgress : {}
+  const errorOf = (key) => (m.itemErrors !== null && typeof m.itemErrors === 'object' ? m.itemErrors[key] : undefined)
+  const doToggle = (key) => (typeof m.onToggle === 'function' ? () => m.onToggle(key) : undefined)
+  const doRole = (key, role) =>
+    typeof m.onRoleChange === 'function'
+      ? (event) => {
+          if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+          m.onRoleChange(key, role)
+        }
+      : undefined
 
-  const roleSelect = (withId) =>
-    h(
-      Select,
-      {
-        value: activeImportRole,
-        disabled: m.importing === true,
-        onValueChange: (next) =>
-          typeof m.onImportRole === 'function' ? m.onImportRole(String(next)) : undefined
-      },
-      h(
-        SelectTrigger,
-        { id: withId ? 'kb-model-import-role' : undefined, className: 'kb-rule-select', 'aria-label': '导入为' },
-        h(SelectValue, null, roleLabel(activeImportRole))
-      ),
-      h(
-        SelectContent,
-        null,
-        selectedRoles.map((role) =>
-          h(SelectItem, { key: role, value: role }, roleLabel(role))
-        )
-      )
-    )
+  const syncLabel = () => {
+    if (m.syncing === true) {
+      const done = finite(progress.done) ?? 0
+      const limit = finite(progress.total) ?? Math.max(1, total)
+      return `同步中 (${done}/${limit})…`
+    }
+    if (total === 0) return '同步到知识库'
+    return wizard ? `同步所选模型并继续 (${total})` : `同步所选模型 (${total})`
+  }
 
-  const importButton = () =>
+  const syncButton = () =>
     h(
       Button,
       {
         size: 'sm',
-        disabled: selected === null || m.importing === true || typeof m.onCopy !== 'function',
-        onClick: selected !== null && typeof m.onCopy === 'function' ? m.onCopy : undefined
+        disabled: total === 0 || m.syncing === true || typeof m.onSync !== 'function',
+        onClick: typeof m.onSync === 'function' ? m.onSync : undefined
       },
-      m.importing === true ? '复制中…' : '复制到知识库'
+      syncLabel()
     )
 
-  const resultAlert = () => {
-    if (!m.copyError && result === null) return null
+  const roleSwitch = (item) => {
+    const key = modelSelectionKey(item)
+    const active = roleFor(item, roles)
     return h(
       'div',
-      { className: 'kb-model-result' },
-      m.copyError ? errorAlert(m.copyError, '复制失败') : null,
-      result !== null
-        ? h(
-            Alert,
-            { className: 'kb-alert-success' },
-            h(UiIcon, { name: 'check' }),
-            h(AlertTitle, null, '已复制到知识库'),
-            h(
-              AlertDescription,
-              null,
-              `模型 id ${result.modelId ?? '—'}${result.dimension ? ` · 维度 ${result.dimension}` : ''}`
+      { className: 'kb-model-inline-role', role: 'group', 'aria-label': '同步为' },
+      importRolesFor(item).map((role) =>
+        h(
+          Button,
+          {
+            key: role,
+            type: 'button',
+            variant: active === role ? 'secondary' : 'ghost',
+            size: 'sm',
+            'aria-pressed': active === role ? 'true' : 'false',
+            onClick: doRole(key, role)
+          },
+          role === 'vlm' ? '仅视觉' : '对话（含视觉）'
+        )
+      )
+    )
+  }
+
+  const itemCard = (item) => {
+    const key = modelSelectionKey(item)
+    const active = selectedSet.has(key)
+    const role = roleFor(item, roles)
+    const already = modelIsSynced(item, role, synced)
+    const failure = sanitizeSyncReason(errorOf(key))
+    return h(
+      'div',
+      {
+        key,
+        className: `kb-model-item${active ? ' kb-model-item-selected' : ''}${already ? ' kb-model-item-synced' : ''}`,
+        title: fullLabel(item),
+        role: 'checkbox',
+        tabIndex: 0,
+        'aria-checked': active ? 'true' : 'false',
+        'aria-pressed': active ? 'true' : 'false',
+        onClick: doToggle(key),
+        onKeyDown:
+          typeof m.onToggle === 'function'
+            ? (event) => {
+                if (event.target !== event.currentTarget) return
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault?.()
+                  m.onToggle(key)
+                }
+              }
+            : undefined
+      },
+      h(
+        'span',
+        { className: 'kb-model-main' },
+        h(
+          'span',
+          { className: 'kb-model-title' },
+          h('span', { className: 'kb-model-model-id' }, modelIdOf(item) || '—'),
+          h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, modelRoleLabel(item.type)),
+          item.supportsVision === true && item.type !== 'vlm'
+            ? h(Badge, { variant: 'secondary' }, '支持视觉')
+            : null,
+          item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null,
+          already ? h(Badge, { className: 'kb-model-synced-badge' }, '已同步') : null
+        ),
+        h('span', { className: 'kb-model-url', title: modelBaseUrlOf(item) }, shortenUrl(modelBaseUrlOf(item))),
+        item.protocolHint
+          ? h(
+              'span',
+              { className: 'kb-muted-text' },
+              '该路由使用非 OpenAI 原生协议，同步后可能需要在知识库设置中调整接口类型。'
             )
+          : null,
+        active && roleSwitch(item)
+      ),
+      failure !== ''
+        ? h('span', { className: 'kb-model-error' }, `原因：${failure}`)
+        : null,
+      h(
+        'span',
+        {
+          className: 'kb-model-checkbox',
+          'data-checked': active ? 'true' : 'false',
+          'aria-hidden': 'true'
+        },
+        active ? h(UiIcon, { name: 'check' }) : null
+      )
+    )
+  }
+
+  const groupBody = (group) => {
+    const selectable = group.allItems
+      .filter((item) => !modelIsSynced(item, roleFor(item, roles), synced))
+      .map(modelSelectionKey)
+    const everyKey = group.allItems.map(modelSelectionKey)
+    return h(
+      'div',
+      { key: group.key, className: 'kb-model-group' },
+      h(
+        'div',
+        { className: 'kb-model-group-head' },
+        h('p', { className: 'kb-model-group-title' }, group.label),
+        h('div', { className: 'kb-model-group-actions' },
+          h(Badge, { variant: 'outline' }, String(group.total)),
+          h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              disabled: typeof m.onGroupSelect !== 'function',
+              onClick:
+                typeof m.onGroupSelect === 'function' ? () => m.onGroupSelect(selectable, true) : undefined
+            },
+            '全选本组'
+          ),
+          h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              disabled: typeof m.onGroupSelect !== 'function',
+              onClick:
+                typeof m.onGroupSelect === 'function' ? () => m.onGroupSelect(everyKey, false) : undefined
+            },
+            '取消本组'
+          )
+        )
+      ),
+      h('div', { className: 'kb-model-list' }, group.items.map(itemCard)),
+      group.hidden > 0
+        ? h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              className: 'kb-model-more',
+              onClick: () =>
+                typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
+            },
+            `显示更多 ${group.hidden}`
+          )
+        : null,
+      group.expanded && group.total > MODEL_GROUP_LIMIT
+        ? h(
+            Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              className: 'kb-model-more',
+              onClick: () =>
+                typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
+            },
+            '收起'
           )
         : null
     )
   }
 
-  if (workbench) {
-    const workbenchItem = (item) => {
-      const key = modelSelectionKey(item)
-      const active = key === selectedKey
-      return h(
-        'button',
-        {
-          type: 'button',
-          key,
-          className: 'kb-model-item',
-          title: fullLabel(item),
-          'aria-pressed': active,
-          onClick: typeof m.onSelect === 'function' ? () => m.onSelect(key) : undefined
-        },
-        h(
-          'span',
-          { className: 'kb-model-main' },
-          h(
-            'span',
-            { className: 'kb-model-title' },
-            h('span', { className: 'kb-model-model-id' }, item.modelId || '—'),
-            h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, modelRoleLabel(item.type)),
-            item.supportsVision === true ? h(Badge, { variant: 'secondary' }, '支持视觉') : null,
-            item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null
-          ),
-          h(
-            'span',
-            { className: 'kb-model-url', title: item.baseUrl || '' },
-            shortenUrl(item.baseUrl)
-          ),
-          item.protocolHint
-            ? h(
-                'span',
-                { className: 'kb-muted-text' },
-                '该路由使用非 OpenAI 原生协议，复制后可能需要在知识库设置中调整接口类型。'
-              )
-            : null
-        ),
-        active
-          ? h('span', { className: 'kb-model-check', 'aria-hidden': true }, h(UiIcon, { name: 'check' }))
-          : null
-      )
-    }
-
-    let body
-    if (state === 'loading') {
-      body = h(
-        'div',
-        { className: 'kb-model-scroll' },
-        h(Skeleton, { className: 'kb-skeleton-row' }),
-        h(Skeleton, { className: 'kb-skeleton-row' })
-      )
-    } else if (state === 'error' && typeof m.error === 'string' && m.error !== '') {
-      body = h('div', { className: 'kb-model-scroll' }, errorAlert(m.error, '读取模型列表失败'))
-    } else if (state === 'idle') {
-      body = h('div', { className: 'kb-model-scroll' }, h('p', { className: 'kb-muted-text' }, '点击刷新加载模型列表。'))
-    } else if (models.length === 0) {
-      body = h(
-        'div',
-        { className: 'kb-model-scroll' },
-        h('p', { className: 'kb-muted-text' }, 'ChatLuna 暂无可用于复制的知识库模型。')
-      )
-    } else if (report.groups.length === 0) {
-      body = h(
-        'div',
-        { className: 'kb-model-scroll' },
-        h('p', { className: 'kb-muted-text' }, '没有匹配的模型；调整搜索关键词或类型筛选。')
-      )
-    } else {
-      body = h(
-        'div',
-        { className: 'kb-model-scroll' },
-        report.groups.map((group) =>
-          h(
-            'div',
-            { key: group.key, className: 'kb-model-group' },
-            h(
-              'div',
-              { className: 'kb-model-group-head' },
-              h('p', { className: 'kb-model-group-title' }, group.label),
-              h(Badge, { variant: 'outline' }, String(group.total))
-            ),
-            h('div', { className: 'kb-model-list' }, group.items.map(workbenchItem)),
-            group.hidden > 0
-              ? h(
-                  Button,
-                  {
-                    variant: 'ghost',
-                    size: 'sm',
-                    className: 'kb-model-more',
-                    onClick: () =>
-                      typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
-                  },
-                  `显示更多 ${group.hidden}`
-                )
-              : null,
-            group.expanded && group.total > MODEL_GROUP_LIMIT
-              ? h(
-                  Button,
-                  {
-                    variant: 'ghost',
-                    size: 'sm',
-                    className: 'kb-model-more',
-                    onClick: () =>
-                      typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
-                  },
-                  '收起'
-                )
-              : null
-          )
-        )
-      )
-    }
-
+  const resultBar = () => {
+    if (!m.syncError && syncResult === null) return null
     return h(
       'div',
-      { className: 'kb-model-workbench' },
-      h(
-        'div',
-        { className: 'kb-model-workbench-header' },
-        h(DialogTitle, { className: 'kb-model-workbench-title' }, '从 ChatLuna 复制模型'),
-        h(
-          DialogDescription,
-          { className: 'kb-model-workbench-subtitle' },
-          '选择已配置的模型复制到知识库；仅同步元数据，不会暴露 API Key。'
-        )
-      ),
-      h(
-        'div',
-        { className: 'kb-model-toolbar' },
-        h(SearchBox, {
-          value: query,
-          onChange: (value) => (typeof m.onQueryChange === 'function' ? m.onQueryChange(value) : undefined),
-          placeholder: '搜索厂商、模型或地址…',
-          clearLabel: '清除搜索'
-        }),
-        h(FilterChips, {
-          options: report.typeOptions,
-          value: report.activeType,
-          onChange: (value) => (typeof m.onTypeChange === 'function' ? m.onTypeChange(value) : undefined),
-          label: '按模型类型筛选'
-        }),
-        h(
-          Button,
-          {
-            variant: 'outline',
-            size: 'sm',
-            disabled: state === 'loading' || typeof m.onLoad !== 'function',
-            onClick: typeof m.onLoad === 'function' ? m.onLoad : undefined
-          },
-          loadLabel
-        )
-      ),
-      body,
-      resultAlert(),
-      h(
-        DialogFooter,
-        { className: 'kb-model-dialog-footer' },
-        h(
-          'div',
-          { className: 'kb-model-selection' },
-          selected === null
-            ? h('span', { className: 'kb-model-selection-empty' }, '请选择一个要复制的模型')
-            : h(
-                'span',
-                { className: 'kb-model-selection-text' },
-                '已选：',
-                h('strong', { className: 'kb-model-selection-name' }, selected.modelId || '—'),
-                h(
-                  'span',
-                  { className: 'kb-model-selection-provider' },
-                  ` · ${selected.providerLabel || selected.providerId || '—'}`
-                )
-              ),
-          selected !== null && selectedRoles.length > 1
-            ? h('div', { className: 'kb-model-role' }, roleSelect(true))
-            : null
-        ),
-        h(
-          'div',
-          { className: 'kb-model-footer-actions' },
-          h(
-            Button,
-            {
-              variant: 'outline',
-              size: 'sm',
-              onClick: typeof m.onClose === 'function' ? m.onClose : undefined
-            },
-            '取消'
-          ),
-          importButton()
-        )
-      )
+      { className: 'kb-model-result' },
+      m.syncError ? errorAlert(m.syncError, '同步失败') : null,
+      syncResult !== null
+        ? h(
+            Alert,
+            { className: syncResult.failed > 0 ? 'kb-alert-warning' : 'kb-alert-success' },
+            h(UiIcon, { name: syncResult.failed > 0 ? 'alert-circle' : 'check' }),
+            h(AlertTitle, null, syncOutcomeLabel(syncResult)),
+            syncResult.boundEmbeddingModelId !== ''
+              ? h(AlertDescription, null, '已自动绑定默认知识库的 Embedding 模型。')
+              : null
+          )
+        : null
     )
   }
 
-  const cardItem = (item) => {
-    const key = modelSelectionKey(item)
-    const active = key === selectedKey
-    return h(
-      'li',
-      { key },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'kb-model-item',
-          'aria-pressed': active,
-          onClick: typeof m.onSelect === 'function' ? () => m.onSelect(key) : undefined
-        },
-        h(
-          'span',
-          { className: 'kb-model-main' },
-          h(
-            'span',
-            { className: 'kb-model-title' },
-            fullLabel(item),
-            h(Badge, { variant: item.type === 'embedding' ? 'secondary' : 'outline' }, modelRoleLabel(item.type)),
-            item.supportsVision === true ? h(Badge, { variant: 'secondary' }, '支持视觉') : null,
-            item.protocolHint ? h(Badge, { variant: 'outline' }, '原生协议') : null
-          ),
-          h('span', { className: 'kb-model-url', title: item.baseUrl || '' }, shortenUrl(item.baseUrl)),
-          item.protocolHint
-            ? h(
-                'span',
-                { className: 'kb-muted-text' },
-                '该路由使用非 OpenAI 原生协议，复制后可能需要在知识库设置中调整接口类型。'
-              )
-            : null
-        ),
-        active
-          ? h('span', { className: 'kb-model-check', 'aria-hidden': true }, h(UiIcon, { name: 'check' }))
-          : null
-      )
+  let body
+  if (state === 'loading') {
+    body = h(
+      'div',
+      { className: 'kb-model-scroll' },
+      h(Skeleton, { className: 'kb-skeleton-row' }),
+      h(Skeleton, { className: 'kb-skeleton-row' })
     )
+  } else if (state === 'error' && typeof m.error === 'string' && m.error !== '') {
+    body = h('div', { className: 'kb-model-scroll' }, errorAlert(m.error, '读取模型列表失败'))
+  } else if (state === 'idle') {
+    body = h('div', { className: 'kb-model-scroll' }, h('p', { className: 'kb-muted-text' }, '点击刷新加载模型列表。'))
+  } else if (models.length === 0) {
+    body = h(
+      'div',
+      { className: 'kb-model-scroll' },
+      h('p', { className: 'kb-muted-text' }, 'ChatLuna 暂无可用于同步的知识库模型。')
+    )
+  } else if (report.groups.length === 0) {
+    body = h(
+      'div',
+      { className: 'kb-model-scroll' },
+      h('p', { className: 'kb-muted-text' }, '没有匹配的模型；调整搜索关键词或类型筛选。')
+    )
+  } else {
+    body = h('div', { className: 'kb-model-scroll' }, report.groups.map(groupBody))
   }
 
   return h(
-    Section,
-    { title: '模型配置' },
+    'div',
+    { className: `kb-model-workbench${wizard ? ' kb-model-workbench-wizard' : ''}` },
     h(
-      Card,
-      { size: 'sm' },
+      'div',
+      { className: 'kb-model-workbench-header' },
+      wizard
+        ? h('p', { className: 'kb-model-workbench-title' }, '从 ChatLuna 同步模型')
+        : h(DialogTitle, { className: 'kb-model-workbench-title' }, '从 ChatLuna 同步模型'),
       h(
-        CardHeader,
-        null,
-        h(CardTitle, null, '从 ChatLuna 复制模型'),
-        h(CardDescription, null, '一次性复制，之后两边独立维护。只读取脱敏元数据，不会展示或保存 API Key。'),
-        h(
-          CardAction,
-          null,
-          h(
-            'div',
-            { className: 'kb-model-top-actions' },
-            open && selected !== null
-              ? h(
-                  'span',
-                  {
-                    className: 'kb-model-selected',
-                    title: fullLabel(selected)
-                  },
-                  `已选：${selected.modelId || '—'} · ${selected.providerLabel || selected.providerId || '—'}`
-                )
-              : null,
-            open && selectedRoles.length > 1 ? roleSelect(true) : null,
-            open ? importButton() : null,
-            open
-              ? h(
-                  Button,
-                  {
-                    variant: 'outline',
-                    size: 'sm',
-                    disabled: state === 'loading' || typeof m.onLoad !== 'function',
-                    onClick: typeof m.onLoad === 'function' ? m.onLoad : undefined
-                  },
-                  loadLabel
-                )
-              : null,
-            h(
+        'p',
+        { className: 'kb-model-workbench-subtitle' },
+        '勾选已配置的模型一次性同步到知识库；仅读取配置元数据，不会暴露 API Key。'
+      )
+    ),
+    h(
+      'div',
+      { className: 'kb-model-toolbar' },
+      h(SearchBox, {
+        value: query,
+        onChange: (value) => (typeof m.onQueryChange === 'function' ? m.onQueryChange(value) : undefined),
+        placeholder: '搜索厂商、模型或地址…',
+        clearLabel: '清除搜索'
+      }),
+      h(FilterChips, {
+        options: report.typeOptions,
+        value: report.activeType,
+        onChange: (value) => (typeof m.onTypeChange === 'function' ? m.onTypeChange(value) : undefined),
+        label: '按模型类型筛选'
+      }),
+      h(
+        Button,
+        {
+          variant: 'outline',
+          size: 'sm',
+          disabled: state === 'loading' || typeof m.onLoad !== 'function',
+          onClick: typeof m.onLoad === 'function' ? m.onLoad : undefined
+        },
+        loadLabel
+      )
+    ),
+    body,
+    resultBar(),
+    h(
+      'div',
+      { className: 'kb-model-dialog-footer' },
+      h(
+        'div',
+        { className: 'kb-model-selection' },
+        h('span', { className: 'kb-model-selection-text' }, summary.label),
+        total > 0
+          ? h(
               Button,
               {
                 variant: 'ghost',
                 size: 'sm',
-                'aria-expanded': open,
-                onClick: typeof m.onToggle === 'function' ? m.onToggle : undefined
+                onClick: typeof m.onClear === 'function' ? m.onClear : undefined
               },
-              open ? '收起' : '展开'
+              '清空已选'
             )
-          )
-        )
+          : null
       ),
-      open
-        ? h(
-            CardContent,
-            null,
-            h(
-              'div',
-              { className: 'kb-card-stack' },
-              resultAlert(),
-              state === 'loading' ? h(Skeleton, { className: 'kb-skeleton-row' }) : null,
-              state === 'loading' ? h(Skeleton, { className: 'kb-skeleton-row' }) : null,
-              state === 'error' && typeof m.error === 'string' && m.error !== ''
-                ? errorAlert(m.error, '读取模型列表失败')
-                : null,
-              state === 'idle'
-                ? h('p', { className: 'kb-muted-text' }, '点击「加载模型列表」查看可复制的对话 / Embedding / VLM / ReRank 模型。')
-                : null,
-              state === 'ready' && models.length === 0
-                ? h('p', { className: 'kb-muted-text' }, 'ChatLuna 暂无可用于复制的知识库模型。')
-                : null,
-              state === 'ready' && models.length > 0
-                ? h(
-                    'div',
-                    { className: 'kb-model-toolbar' },
-                    h(SearchBox, {
-                      value: query,
-                      onChange: (value) =>
-                        typeof m.onQueryChange === 'function' ? m.onQueryChange(value) : undefined,
-                      placeholder: '搜索厂商、模型或地址…',
-                      clearLabel: '清除搜索'
-                    }),
-                    h(FilterChips, {
-                      options: report.typeOptions,
-                      value: report.activeType,
-                      onChange: (value) =>
-                        typeof m.onTypeChange === 'function' ? m.onTypeChange(value) : undefined,
-                      label: '按模型类型筛选'
-                    })
-                  )
-                : null,
-              state === 'ready' && models.length > 0 && report.empty
-                ? h('p', { className: 'kb-muted-text' }, '没有匹配的模型；调整搜索关键词或类型筛选。')
-                : null,
-              state === 'ready' && report.groups.length > 0
-                ? h(
-                    'div',
-                    { className: 'kb-model-scroll' },
-                    report.groups.map((group) =>
-                      h(
-                        'div',
-                        { key: group.key, className: 'kb-model-group' },
-                        h(
-                          'div',
-                          { className: 'kb-model-group-head' },
-                          h('p', { className: 'kb-model-group-title' }, group.label),
-                          h(Badge, { variant: 'outline' }, String(group.total))
-                        ),
-                        h('ul', { className: 'kb-model-list' }, group.items.map(cardItem)),
-                        group.hidden > 0
-                          ? h(
-                              Button,
-                              {
-                                variant: 'ghost',
-                                size: 'sm',
-                                className: 'kb-model-more',
-                                onClick: () =>
-                                  typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
-                              },
-                              `显示更多 ${group.hidden}`
-                            )
-                          : null,
-                        group.expanded && group.total > MODEL_GROUP_LIMIT
-                          ? h(
-                              Button,
-                              {
-                                variant: 'ghost',
-                                size: 'sm',
-                                className: 'kb-model-more',
-                                onClick: () =>
-                                  typeof m.onToggleGroup === 'function' ? m.onToggleGroup(group.key) : undefined
-                              },
-                              '收起'
-                            )
-                          : null
-                      )
-                    )
-                  )
-                : null
-            )
-          )
-        : null
+      h(
+        'div',
+        { className: 'kb-model-footer-actions' },
+        wizard && typeof m.onSkip === 'function'
+          ? h(Button, { variant: 'outline', size: 'sm', onClick: m.onSkip }, '跳过，稍后同步')
+          : null,
+        !wizard && typeof m.onClose === 'function'
+          ? h(Button, { variant: 'outline', size: 'sm', onClick: m.onClose }, '取消')
+          : null,
+        syncButton()
+      )
     )
   )
 }
 
-function ModelCopyPanel({ layout = 'card', autoLoad = false, onClose } = {}) {
-  const [open, setOpen] = useState(true)
+function ModelSyncPanel({
+  layout = 'workbench',
+  autoLoad = false,
+  autoRecommend = false,
+  bindDefaultKb = false,
+  onClose,
+  onSkip,
+  onDone
+} = {}) {
   const [state, setState] = useState('idle')
   const [models, setModels] = useState([])
   const [error, setError] = useState('')
-  const [selectedKey, setSelectedKey] = useState('')
-  const [importRole, setImportRole] = useState('')
+  const [selectedKeys, setSelectedKeys] = useState([])
+  const [roles, setRoles] = useState({})
+  const [syncedKeys, setSyncedKeys] = useState([])
   const [query, setQuery] = useState('')
   const [modelType, setModelType] = useState('all')
   const [expanded, setExpanded] = useState({})
-  const [importing, setImporting] = useState(false)
-  const [copyError, setCopyError] = useState('')
-  const [result, setResult] = useState(null)
+  const [syncing, setSyncing] = useState(false)
+  const [syncProgress, setSyncProgress] = useState({ done: 0, total: 0 })
+  const [syncSummary, setSyncSummary] = useState(null)
+  const [syncError, setSyncError] = useState('')
+  const [itemErrors, setItemErrors] = useState({})
   const autoLoadRef = useRef(false)
 
   const load = useCallback(async () => {
     setState('loading')
     setError('')
     try {
-      const response = await callAction('kb.models.chatluna', {})
-      const list = Array.isArray(response?.models) ? response.models : []
+      const [chatluna, weknora] = await Promise.allSettled([
+        callAction('kb.models.chatluna', {}),
+        callAction('kb.models.weknora', {})
+      ])
+      if (chatluna.status === 'rejected') throw chatluna.reason
+      const list = Array.isArray(chatluna.value?.models) ? chatluna.value.models : []
+      const existing = weknora.status === 'fulfilled' ? syncedModelKeys(weknora.value) : new Set()
       setModels(list)
-      setSelectedKey('')
+      setSyncedKeys([...existing])
+      setSelectedKeys(autoRecommend ? recommendModelKeys(list, existing) : [])
+      setRoles({})
       setQuery('')
       setModelType('all')
       setExpanded({})
+      setSyncSummary(null)
+      setSyncError('')
+      setItemErrors({})
       setState('ready')
     } catch (err) {
       setError(apiErrorMessage(err))
       setState('error')
     }
-  }, [])
+  }, [autoRecommend])
 
-  // 工作台在宽屏首次出现或用户切到模型分段时懒加载一次；不阻塞日志首屏。
+  // 工作台/向导首次出现时懒加载一次；不阻塞页面首屏。
   useEffect(() => {
-    if (!autoLoad || !open || autoLoadRef.current || state !== 'idle') return
+    if (!autoLoad || autoLoadRef.current || state !== 'idle') return
     autoLoadRef.current = true
     load()
-  }, [autoLoad, open, state, load])
+  }, [autoLoad, state, load])
 
-  const copy = useCallback(async () => {
-    const selected = models.find((item) => modelSelectionKey(item) === selectedKey)
-    if (!selected) return
-    setImporting(true)
-    setCopyError('')
-    setResult(null)
-    try {
-      const role = importRolesFor(selected).includes(importRole) ? importRole : selected.type
-      const response = await callAction('kb.models.import', {
-        role,
-        providerId: selected.providerId,
-        modelId: selected.modelId
-      })
-      const value = response?.result !== undefined && response.result !== null ? response.result : response
-      setResult(value !== null && typeof value === 'object' ? value : {})
-    } catch (err) {
-      setCopyError(apiErrorMessage(err))
-    } finally {
-      setImporting(false)
+  const sync = useCallback(async () => {
+    const chosen = models.filter((item) => selectedKeys.includes(modelSelectionKey(item)))
+    if (chosen.length === 0) return
+    if (chosen.length > MODEL_SYNC_LIMIT) {
+      setSyncError(`一次最多同步 ${MODEL_SYNC_LIMIT} 个模型，请减少勾选后再试。`)
+      return
     }
-  }, [models, selectedKey, importRole])
+    const items = chosen.map((item) => ({
+      providerId: item.providerId,
+      modelId: item.modelId,
+      role: roleFor(item, roles)
+    }))
+    setSyncing(true)
+    setSyncError('')
+    setSyncSummary(null)
+    setItemErrors({})
+    setSyncProgress({ done: 0, total: items.length })
+    try {
+      const response = await callAction('kb.models.syncBatch', {
+        items,
+        bindDefaultKb: bindDefaultKb === true
+      })
+      const applied = applySyncOutcome(
+        { models, selectedKeys, syncedKeys, roles },
+        items,
+        response
+      )
+      setSyncedKeys(applied.syncedKeys)
+      setSelectedKeys(applied.selectedKeys)
+      setItemErrors(applied.itemErrors)
+      setSyncProgress({ done: items.length, total: items.length })
+      setSyncSummary(applied.summary)
+      if (applied.complete && typeof onDone === 'function') {
+        onDone(applied.summary, applied.successes)
+      }
+    } catch (err) {
+      setSyncError(apiErrorMessage(err))
+    } finally {
+      setSyncing(false)
+    }
+  }, [models, selectedKeys, roles, syncedKeys, bindDefaultKb, onDone])
+
+  const toggleGroup = useCallback(
+    (keys, select) => {
+      const list = Array.isArray(keys) ? keys : []
+      setSelectedKeys((current) => {
+        const next = new Set(current)
+        for (const key of list) {
+          if (select) next.add(key)
+          else next.delete(key)
+        }
+        return [...next]
+      })
+    },
+    []
+  )
 
   return modelCopyView({
-    open,
     layout,
     state,
     models,
     error,
-    selectedKey,
+    selectedKeys,
+    roles,
+    syncedKeys,
     query,
     type: modelType,
     expanded,
-    importRole,
-    importing,
-    copyError,
-    result,
-    onClose,
-    onToggle: () => setOpen((value) => !value),
+    syncing,
+    syncProgress,
+    syncSummary,
+    syncError,
+    itemErrors,
+    bindDefaultKb,
     onLoad: load,
-    onSelect: (key) => {
-      setSelectedKey(key)
-      setImportRole('')
-      setCopyError('')
-      setResult(null)
+    onToggle: (key) => {
+      setSelectedKeys((current) =>
+        current.includes(key) ? current.filter((item) => item !== key) : [...current, key]
+      )
+      setItemErrors((current) => {
+        if (current[key] === undefined) return current
+        const next = { ...current }
+        delete next[key]
+        return next
+      })
     },
+    onGroupSelect: toggleGroup,
+    onClear: () => {
+      setSelectedKeys([])
+      setRoles({})
+    },
+    onRoleChange: (key, role) => setRoles((current) => ({ ...current, [key]: role })),
     onQueryChange: (value) => setQuery(value),
     onTypeChange: (value) => setModelType(value === '' ? 'all' : value),
     onToggleGroup: (key) =>
       setExpanded((current) => ({ ...current, [key]: current[key] !== true })),
-    onCopy: copy
+    onSync: sync,
+    onClose,
+    onSkip
   })
 }
 
@@ -1979,6 +2144,9 @@ function ModelCopyPanel({ layout = 'card', autoLoad = false, onClose } = {}) {
 // 结构：InstallWizard 持有全部表单/请求状态；WizardPanel 是纯渲染层，接收一个
 // model，便于 SSR 桩测试逐步渲染 0..3。所有网络调用都经由 callAction 或原生
 // fetch，绝不把密钥写进页面文本。
+//
+// 新版 OOBE：模式 → 安装并启动（自动补齐 OCR 依赖、自动拉起）→ 同步模型 →
+// 准备就绪。安装完成后的 deps/start 串联全部软降级，绝不用系统包失败卡死主流程。
 
 function TextField({ id, label, value, onChange, placeholder, type, hint, disabled, autoComplete }) {
   return h(
@@ -2061,6 +2229,55 @@ function installFeedback(install) {
 
 const isOkay = (value) => value.state === 'ok'
 
+function platformInstallHint(data) {
+  const platform = typeof data?.platform === 'string' ? data.platform : ''
+  if (/darwin|mac/i.test(platform)) return 'brew install tesseract poppler'
+  if (/alpine/i.test(platform)) return 'apk add --no-cache tesseract-ocr poppler-utils'
+  return 'sudo apt install -y tesseract-ocr poppler-utils'
+}
+
+function ocrReadyOf(status, detect) {
+  const fromDetect = detect !== null && typeof detect === 'object' ? ocrSummary(detect) : null
+  if (fromDetect !== null && fromDetect.available) return fromDetect
+  return ocrSummary(status)
+}
+
+/** deps 动作返回体里的非阻塞告警；安装器失败也只是一条 warning。 */
+export function depsSoftWarning(response) {
+  if (response === null || typeof response !== 'object') return ''
+  if (typeof response.warning === 'string' && response.warning.trim() !== '') return response.warning.trim()
+  if (typeof response.reason === 'string' && response.reason.trim() !== '') return response.reason.trim()
+  if (response.ok === false) {
+    return typeof response.error?.message === 'string'
+      ? response.error.message
+      : typeof response.error === 'string'
+        ? response.error
+        : '本地 OCR 系统组件未能自动补齐'
+  }
+  return ''
+}
+
+export function depsFailureWarning(error) {
+  const reason = apiErrorMessage(error)
+  const detail = reason !== '' && !/unknown action|not registered|未注册/i.test(reason) ? `：${reason}` : ''
+  return `本地 OCR 系统组件未能自动安装${detail}。文本 / Markdown / Office 解析仍可用；如需扫描件识别，请手动运行安装命令。`
+}
+
+/** 已安装且运行的实例重进向导时直达同步步；已安装未运行停在安装步自动拉起。 */
+export function initialWizardStep(status = {}, install = {}) {
+  const installed = install.installed === true || status.installed === true
+  const running = status.running === true
+  if (installed && running) return 2
+  if (installed) return 1
+  return 0
+}
+
+/** 启动成功（或 live 状态翻到 running）后自动进入同步步；只会推进一次。 */
+export function wizardAdvanceAfterStart({ step, started, running }) {
+  if (step !== 1) return null
+  return started === true || running === true ? 2 : null
+}
+
 function wizardBody(m) {
   const step = m.step
   const status = m.status
@@ -2068,6 +2285,15 @@ function wizardBody(m) {
   const embedding = m.embedding
 
   if (step === 0) {
+    const detected = m.detect
+    const ocr = ocrReadyOf(status, detected.data)
+    const platformText = detectSummary(detected.data)
+    const ocrText =
+      ocr.ready === true
+        ? '本地 OCR 组件已就绪 ✓'
+        : ocr.available && ocr.ready === false
+          ? '本地 OCR 组件未就绪（安装步骤中可自动补齐）'
+          : '尚未检测本地 OCR 组件'
     return h(
       'div',
       { className: 'kb-card-stack' },
@@ -2089,6 +2315,20 @@ function wizardBody(m) {
           onClick: () => m.onMode('external')
         })
       ),
+      h(
+        'div',
+        { className: 'kb-detect-row' },
+        h('span', null, '环境预览'),
+        h(
+          'span',
+          { 'data-error': detected.state === 'error' ? 'true' : undefined },
+          detected.state === 'loading'
+            ? '检测中…'
+            : detected.state === 'error'
+              ? '检测失败'
+              : `${platformText !== '' ? platformText : '未知平台'} · ${ocrText}`
+        )
+      ),
       m.mode === 'external'
         ? h(
             Alert,
@@ -2109,25 +2349,30 @@ function wizardBody(m) {
                 embedding.baseUrl !== ''
                   ? h(CodeValue, { value: embedding.baseUrl })
                   : h('p', { className: 'kb-muted-text' }, '尚未读取到 baseUrl。'),
-                h('p', { className: 'kb-muted-text' }, '本向导不修改插件配置。')
+                h('p', { className: 'kb-muted-text' }, '连通正常时可继续把 ChatLuna 模型同步到外部引擎。')
               )
             )
           )
-        : h(
-            'div',
-            { className: 'kb-form-actions' },
-            h(Button, { onClick: () => m.onStep(1) }, '下一步：安装引擎')
-          )
+        : null,
+      h(
+        'div',
+        { className: 'kb-form-actions' },
+        m.mode === 'external'
+          ? h(Button, { onClick: () => m.onStep(2) }, '下一步：同步模型')
+          : h(Button, { onClick: () => m.onStep(1) }, '下一步：安装并启动')
+      )
     )
   }
 
   if (step === 1) {
     const detected = m.detect
     const platformText = detectSummary(detected.data)
+    const ocr = ocrReadyOf(status, detected.data)
+    const running = status.running === true || m.started === true
     return h(
       'div',
       { className: 'kb-card-stack' },
-      h('p', { className: 'kb-section-lead' }, '安装轻量引擎'),
+      h('p', { className: 'kb-section-lead' }, '安装并启动引擎'),
       h(
         'div',
         { className: 'kb-detect-row' },
@@ -2145,6 +2390,22 @@ function wizardBody(m) {
         )
       ),
       detected.state === 'error' && detected.error ? errorAlert(detected.error, '平台检测失败') : null,
+      ocr.ready === true
+        ? h('p', { className: 'kb-ocr-ready' }, h(UiIcon, { name: 'check' }), '本地 OCR 组件已就绪 ✓')
+        : h(
+            'label',
+            { className: 'kb-check-row' },
+            h(Checkbox, {
+              checked: m.autoDeps !== false,
+              onCheckedChange: (next) =>
+                typeof m.onAutoDeps === 'function' ? m.onAutoDeps(next === true) : undefined
+            }),
+            h(
+              'span',
+              null,
+              '自动补齐本地 OCR 解析组件（tesseract / poppler），以支持扫描件与图片识别'
+            )
+          ),
       h(
         Tabs,
         { value: m.source, onValueChange: (value) => m.onSource(String(value)) },
@@ -2164,7 +2425,6 @@ function wizardBody(m) {
                 { className: 'kb-card-stack' },
                 (() => {
                   const release = detected.data && typeof detected.data === 'object' ? detected.data.release : null
-                  const ocr = detected.data && typeof detected.data === 'object' ? detected.data.ocr : null
                   if (!release || release.available !== true) {
                     return h(
                       Alert,
@@ -2188,22 +2448,24 @@ function wizardBody(m) {
                       { className: 'kb-muted-text' },
                       `平台 ${detected.data?.platformKey || detected.data?.platform || ''} · 下载后强制校验 SHA-256。`
                     ),
-                    ocr
-                      ? h(
-                          'p',
-                          { className: ocr.ready ? 'kb-muted-text' : 'kb-muted-text' },
-                          ocr.ready
-                            ? '本地高精度 OCR（内置 tessdata_best）已就绪。'
-                            : `文本与 Office 已可用；扫描件/图片高精度 OCR 需安装系统依赖：${/darwin/.test(detected.data?.platform || '') ? 'brew install tesseract poppler' : 'apt install -y tesseract-ocr poppler-utils'}`
-                        )
-                      : null,
+                    h(
+                      'p',
+                      { className: 'kb-muted-text' },
+                      ocr.ready
+                        ? '本地高精度 OCR（内置 tessdata_best）已就绪。'
+                        : `扫描件/图片高精度 OCR 将在安装后自动补齐；如需手动安装：${platformInstallHint(detected.data)}`
+                    ),
                     h(
                       'div',
                       { className: 'kb-form-actions' },
                       h(
                         Button,
                         { disabled: m.busy !== '' || install.active, onClick: m.onInstallRelease },
-                        m.busy === 'install' ? '准备安装…' : '一键安装'
+                        m.busy === 'install'
+                          ? '准备安装…'
+                          : m.installed
+                            ? '一键启动引擎'
+                            : '一键安装并启动'
                       )
                     )
                   )
@@ -2282,16 +2544,35 @@ function wizardBody(m) {
         )
       ),
       installFeedback(install),
+      m.pipeline && m.pipeline.message !== ''
+        ? h('p', { className: 'kb-muted-text', role: 'status' }, m.pipeline.message)
+        : null,
+      m.deps && m.deps.warning !== ''
+        ? h(
+            Alert,
+            { className: 'kb-alert-muted' },
+            h(UiIcon, { name: 'alert-circle' }),
+            h(AlertTitle, null, '本地 OCR 组件未自动补齐（不阻塞安装）'),
+            h(AlertDescription, null, m.deps.warning)
+          )
+        : null,
       m.installed
         ? h(
             Alert,
             { className: 'kb-alert-muted', 'aria-live': 'polite' },
             h(UiIcon, { name: 'check' }),
-            h(AlertTitle, null, '安装完成'),
-            h(AlertDescription, null, '正在进入 Embedding 配置；可随时点「上一步」回看安装结果。')
+            h(AlertTitle, null, running ? '引擎已启动' : '安装完成'),
+            h(
+              AlertDescription,
+              null,
+              running
+                ? '正在进入模型同步；可随时点「上一步」回看安装结果。'
+                : '正在自动补齐本地组件并启动引擎…'
+            )
           )
         : null,
       m.error !== '' && install.error === '' ? errorAlert(m.error) : null,
+      m.startError !== '' ? errorAlert(m.startError, '启动失败') : null,
       h(
         'div',
         { className: 'kb-card-footer-actions' },
@@ -2301,80 +2582,35 @@ function wizardBody(m) {
           : install.error !== ''
             ? h(Button, { disabled: m.busy !== '', onClick: m.onRetry }, '重试')
             : null,
-        install.installed || status.installed === true
-          ? h(Button, { onClick: () => m.onStep(2) }, '下一步：Embedding')
-          : null
+        !running && (install.error !== '' || m.startError !== '')
+          ? h(Button, { disabled: m.busy !== '', onClick: m.onStart }, m.busy === 'start' ? '启动中…' : '重试启动')
+          : null,
+        running ? h(Button, { onClick: () => m.onStep(2) }, '下一步：同步模型') : null
       )
     )
   }
 
   if (step === 2) {
-    const test = m.test
+    const running = status.running === true || m.started === true
     return h(
       'div',
-      { className: 'kb-card-stack' },
-      h('p', { className: 'kb-section-lead' }, 'Embedding 模型'),
+      { className: 'kb-card-stack kb-wizard-sync' },
+      h('p', { className: 'kb-section-lead' }, '同步模型'),
       h(
-        Card,
-        { size: 'sm' },
-        h(
-          CardHeader,
-          null,
-          h(CardTitle, null, '当前配置'),
-          h(
-            CardDescription,
-            null,
-            embedding.baseUrl !== '' ? '默认复用 ChatLuna 已配置模型' : '尚未检测到 Embedding 配置'
-          )
-        ),
-        h(
-          CardContent,
-          null,
-          embedding.baseUrl !== ''
-            ? h(Facts, {
-                rows: [
-                  { label: 'baseUrl', value: h(CodeValue, { value: embedding.baseUrl }) },
-                  { label: '模型', value: embedding.model !== '' ? embedding.model : '—' },
-                  { label: '维度', value: h('span', { className: 'kb-num' }, embedding.dimension ?? '—') },
-                  {
-                    label: 'API Key',
-                    value:
-                      embedding.hasKey || embedding.apiKeyFile !== ''
-                        ? `已配置 ${embedding.apiKeyFile !== '' ? maskPath(embedding.apiKeyFile) : '••••'}`
-                        : '未配置'
-                  }
-                ]
-              })
-            : h(
-                'p',
-                { className: 'kb-muted-text' },
-                '尚未检测到 Embedding 配置；可在下方手动填写，或先在插件配置中复用 ChatLuna 模型。'
-              )
-        )
+        'p',
+        { className: 'kb-muted-text' },
+        '引擎已在运行，勾选 ChatLuna 已配置的对话 / 视觉 / Embedding / ReRank 模型一次性同步到知识库；默认不预选已同步项。'
       ),
-      h(
-        'div',
-        { className: 'kb-card-actions' },
-        h(
-          Button,
-          { variant: 'outline', disabled: test.state === 'running', onClick: m.onTest },
-          test.state === 'running' ? '测试中…' : '测试连通性'
-        ),
-        isOkay(test)
-          ? h(
-              'span',
-              { className: 'kb-muted-text' },
-              `连接正常 · 维度 ${test.dimension ?? '—'} · 延迟 ${
-                test.latencyMs !== undefined ? `${Math.round(test.latencyMs)} ms` : '—'
-              }`
-            )
-          : null,
-        test.state === 'error' ? h('span', { className: 'kb-error-text' }, '测试失败') : null
-      ),
-      test.state === 'error' && test.error ? errorAlert(test.error, '连通性测试失败') : null,
-      // Step 2 时引擎通常还没启动；此时复制模型面板必然连不上引擎，改为入口提示。
-      status.running === true || m.started === true
-        ? h(ModelCopyPanel, null)
+      running
+        ? h(ModelSyncPanel, {
+            layout: 'wizard',
+            autoLoad: true,
+            autoRecommend: true,
+            bindDefaultKb: true,
+            onSkip: () => m.onStep(3),
+            onDone: (summary, items) =>
+              typeof m.onSyncDone === 'function' ? m.onSyncDone(summary, items) : undefined
+          })
         : h(
             Alert,
             { className: 'kb-alert-muted' },
@@ -2383,121 +2619,234 @@ function wizardBody(m) {
             h(
               AlertDescription,
               null,
-              '引擎启动后，可在「引擎状态 → 复制模型」中一键同步 ChatLuna 的对话 / 视觉 / Embedding 模型。'
+              '引擎运行后才能写入模型；可先重试启动，或稍后再同步。'
             )
           ),
-      h(
-        Collapsible,
-        {
-          open: m.manualOpen,
-          onOpenChange: (next) => {
-            if (next !== m.manualOpen) m.onToggleManual()
-          }
-        },
-        h(
-          CollapsibleTrigger,
-          {
-            render: h(Button, { variant: 'ghost', size: 'sm' })
-          },
-          h(UiIcon, { name: m.manualOpen ? 'chevron-down' : 'chevron-right' }),
-          '手动配置（可选）'
-        ),
-        h(
-          CollapsibleContent,
-          null,
-          h(
-            'div',
-            { className: 'kb-card-stack' },
-            h(TextField, {
-              id: 'kb-embedding-base',
-              label: 'baseUrl',
-              value: m.form.baseUrl,
-              onChange: (value) => m.onForm('baseUrl', value),
-              placeholder: 'https://api.openai.com/v1'
-            }),
-            h(TextField, {
-              id: 'kb-embedding-model',
-              label: '模型',
-              value: m.form.model,
-              onChange: (value) => m.onForm('model', value),
-              placeholder: 'text-embedding-3-small'
-            }),
-            h(TextField, {
-              id: 'kb-embedding-key',
-              label: 'API Key',
-              value: m.form.apiKey,
-              onChange: (value) => m.onForm('apiKey', value),
-              type: 'password',
-              autoComplete: 'new-password',
-              placeholder: '仅提交给本机服务，不回显'
-            }),
-            h(TextField, {
-              id: 'kb-embedding-dimension',
-              label: '维度（可选）',
-              value: m.form.dimension,
-              onChange: (value) => m.onForm('dimension', value),
-              placeholder: '1536'
-            }),
+      running
+        ? h(
+            Collapsible,
+            {
+              open: m.manualOpen,
+              onOpenChange: (next) => {
+                if (next !== m.manualOpen) m.onToggleManual()
+              }
+            },
             h(
-              'div',
-              { className: 'kb-form-actions' },
-              h('p', { className: 'kb-muted-text' }, '保存后需重启 ChatLuna 插件生效。'),
+              CollapsibleTrigger,
+              {
+                render: h(Button, { variant: 'ghost', size: 'sm' })
+              },
+              h(UiIcon, { name: m.manualOpen ? 'chevron-down' : 'chevron-right' }),
+              '手动配置自定义 Embedding（可选）'
+            ),
+            h(
+              CollapsibleContent,
+              null,
               h(
-                Button,
-                { disabled: m.busy !== '', onClick: m.onSave },
-                m.busy === 'save' ? '保存中…' : '保存配置'
+                'div',
+                { className: 'kb-card-stack' },
+                embedding.baseUrl !== ''
+                  ? h(
+                      'p',
+                      { className: 'kb-muted-text' },
+                      `当前默认复用：${embedding.baseUrl}${embedding.model !== '' ? ` · ${embedding.model}` : ''}`
+                    )
+                  : h('p', { className: 'kb-muted-text' }, '尚未检测到 Embedding 配置；可手动填写。'),
+                h(TextField, {
+                  id: 'kb-embedding-base',
+                  label: 'baseUrl',
+                  value: m.form.baseUrl,
+                  onChange: (value) => m.onForm('baseUrl', value),
+                  placeholder: 'https://api.openai.com/v1'
+                }),
+                h(TextField, {
+                  id: 'kb-embedding-model',
+                  label: '模型',
+                  value: m.form.model,
+                  onChange: (value) => m.onForm('model', value),
+                  placeholder: 'text-embedding-3-small'
+                }),
+                h(TextField, {
+                  id: 'kb-embedding-key',
+                  label: 'API Key',
+                  value: m.form.apiKey,
+                  onChange: (value) => m.onForm('apiKey', value),
+                  type: 'password',
+                  autoComplete: 'new-password',
+                  placeholder: '仅提交给本机服务，不回显'
+                }),
+                h(TextField, {
+                  id: 'kb-embedding-dimension',
+                  label: '维度（可选）',
+                  value: m.form.dimension,
+                  onChange: (value) => m.onForm('dimension', value),
+                  placeholder: '1536'
+                }),
+                h(
+                  'div',
+                  { className: 'kb-form-actions' },
+                  h(
+                    Button,
+                    { variant: 'outline', disabled: m.test.state === 'running', onClick: m.onTest },
+                    m.test.state === 'running' ? '测试中…' : '测试连通性'
+                  ),
+                  isOkay(m.test)
+                    ? h(
+                        'span',
+                        { className: 'kb-muted-text' },
+                        `连接正常 · 维度 ${m.test.dimension ?? '—'}`
+                      )
+                    : null,
+                  h(
+                    Button,
+                    { disabled: m.busy !== '', onClick: m.onSave },
+                    m.busy === 'save' ? '保存中…' : '保存配置'
+                  )
+                ),
+                m.test.state === 'error' && m.test.error ? errorAlert(m.test.error, '连通性测试失败') : null,
+                m.saved !== '' ? h('p', { className: 'kb-muted-text', role: 'status' }, m.saved) : null,
+                m.formError !== '' ? errorAlert(m.formError, '保存失败') : null
               )
             )
           )
-        )
-      ),
-      m.saved !== '' ? h('p', { className: 'kb-muted-text', role: 'status' }, m.saved) : null,
-      m.formError !== '' ? errorAlert(m.formError, '保存失败') : null,
+        : null,
       h(
         'div',
         { className: 'kb-card-footer-actions' },
-        h(Button, { variant: 'outline', onClick: () => m.onStep(1) }, '上一步'),
-        h(Button, { onClick: () => m.onStep(3) }, '下一步：完成')
+        h(Button, { variant: 'outline', onClick: () => m.onStep(1) }, '上一步：安装与启动'),
+        !running
+          ? h(
+              Button,
+              { disabled: m.busy !== '', onClick: m.onStart },
+              m.busy === 'start' ? '启动中…' : '重试启动'
+            )
+          : null
       )
     )
   }
 
   const running = status.running || m.started
   const installed = install.installed || status.installed === true
+  const ocr = ocrSummary(status)
+  const summary = m.syncSummary !== null && typeof m.syncSummary === 'object' ? m.syncSummary : null
+  const results = Array.isArray(summary?.results) ? summary.results : []
+  const syncedRows = results
+    .filter((entry) => !['failed', 'error'].includes(textOf(entry.status).toLowerCase()))
+    .map((entry) => ({
+      modelId: textOf(entry.createdModelId) || textOf(entry.modelId) || '—',
+      name: textOf(entry.name) || textOf(entry.modelId) || '—',
+      role: textOf(entry.role)
+    }))
+  const syncedCount = summary
+    ? (finite(summary.imported) ?? 0) + (finite(summary.skipped) ?? 0)
+    : 0
+  const ocrLabel =
+    ocr.ready === true
+      ? '本地高精度 OCR 已就绪'
+      : ocr.available && ocr.ready === false
+        ? `仅文本 / Office 解析就绪；手动安装：${platformInstallHint(m.detect?.data)}`
+        : 'OCR 状态未知'
   return h(
     'div',
     { className: 'kb-card-stack' },
-    h('p', { className: 'kb-section-lead' }, '完成'),
+    h('p', { className: 'kb-section-lead' }, '准备就绪，开始使用'),
     h(
       'div',
-      { className: 'kb-detect-row' },
-      h(StatusDot, { tone: running ? 'success' : 'offline' }),
+      { className: 'kb-done-overview' },
       h(
-        'span',
-        { className: 'kb-done-text' },
-        h('strong', null, running ? '引擎已就绪' : installed ? '引擎已安装，尚未启动' : '引擎尚未安装'),
+        'div',
+        { className: 'kb-done-row' },
+        h(StatusDot, { tone: running ? 'success' : 'offline' }),
         h(
           'span',
-          { className: 'kb-muted-text' },
-          installed ? `模式：${modeLabel(status.mode)}` : '请返回上一步完成引擎安装。'
+          { className: 'kb-done-text' },
+          h('strong', null, running ? '引擎运行中' : installed ? '引擎已安装，尚未启动' : '引擎尚未安装'),
+          h(
+            'span',
+            { className: 'kb-muted-text' },
+            installed
+              ? `模式：${modeLabel(status.mode)}${status.port !== undefined ? ` · 端口 ${status.port}` : ''}`
+              : '请返回上一步完成引擎安装。'
+          )
+        )
+      ),
+      h(
+        'div',
+        { className: 'kb-done-row' },
+        h(StatusDot, { tone: ocr.ready === true ? 'success' : 'warning' }),
+        h(
+          'span',
+          { className: 'kb-done-text' },
+          h('strong', null, ocr.ready === true ? '文档与 OCR 解析' : '文档解析'),
+          h('span', { className: 'kb-muted-text' }, ocrLabel)
+        )
+      ),
+      h(
+        'div',
+        { className: 'kb-done-row' },
+        h(StatusDot, { tone: syncedCount > 0 ? 'success' : 'muted' }),
+        h(
+          'span',
+          { className: 'kb-done-text' },
+          h(
+            'strong',
+            null,
+            syncedCount > 0 ? `已同步 ${syncedCount} 个模型` : '尚未同步模型'
+          ),
+          syncedRows.length > 0
+            ? h(
+                'span',
+                { className: 'kb-done-models' },
+                syncedRows.map((row) =>
+                  h(
+                    'span',
+                    { key: `${row.role}:${row.modelId}`, className: 'kb-done-model' },
+                    h('span', { className: 'kb-model-model-id' }, row.name || row.modelId),
+                    h(Badge, { variant: 'outline' }, modelRoleLabel(row.role))
+                  )
+                )
+              )
+            : h('span', { className: 'kb-muted-text' }, '可返回同步更多模型，或稍后在引擎状态中同步。'),
+          summary?.boundEmbeddingModelId
+            ? h(
+                'span',
+                { className: 'kb-muted-text' },
+                `已自动绑定默认 Embedding：${summary.boundEmbeddingModelName || summary.boundEmbeddingModelId} ✓`
+              )
+            : null,
+          summary?.boundSummaryModelId
+            ? h(
+                'span',
+                { className: 'kb-muted-text' },
+                `已自动绑定默认对话模型：${summary.boundSummaryModelName || summary.boundSummaryModelId} ✓`
+              )
+            : null
         )
       )
     ),
+    m.deps && m.deps.warning !== ''
+      ? h(
+          Alert,
+          { className: 'kb-alert-muted' },
+          h(UiIcon, { name: 'alert-circle' }),
+          h(AlertTitle, null, '本地 OCR 组件未能自动安装'),
+          h(AlertDescription, null, m.deps.warning)
+        )
+      : null,
     m.startError !== '' ? errorAlert(m.startError, '启动失败') : null,
     h(
       'div',
       { className: 'kb-card-footer-actions' },
-      h(Button, { variant: 'outline', onClick: () => m.onStep(1) }, installed ? '返回安装' : '去安装'),
-      h(Button, { variant: 'outline', onClick: () => m.onStep(2) }, '配置 Embedding'),
+      h(Button, { variant: 'outline', onClick: () => m.onStep(2) }, '返回同步更多模型'),
       running
         ? h(Button, { onClick: m.onEnter }, '进入知识库')
         : installed
           ? h(
               Button,
               { disabled: m.busy !== '', onClick: m.onStart },
-              m.busy === 'start' ? '启动中…' : '拉起并初始化'
+              m.busy === 'start' ? '启动中…' : '重试启动'
             )
-          : null
+          : h(Button, { onClick: () => m.onStep(1) }, '去安装')
     ),
     h('p', { className: 'kb-muted-text' }, '首次启动会创建默认知识库并写入 Embedding 配置，可能需要数十秒。')
   )
@@ -2521,8 +2870,8 @@ export function WizardPanel({ model }) {
           h(
             CardHeader,
             null,
-            h(CardTitle, null, '知识库安装向导'),
-            h(CardDescription, null, '安装并启动本地知识库引擎；完成后即可在「知识库」中使用。'),
+            h(CardTitle, null, '知识库配置向导'),
+            h(CardDescription, null, '安装并启动本地知识库引擎，直接完成模型同步后即可使用。'),
             m.onDismiss
               ? h(
                   CardAction,
@@ -2544,17 +2893,8 @@ export function WizardPanel({ model }) {
 
 const INSTALL_AUTO_ADVANCE_MS = 600
 
-/**
- * 安装完成跃迁：只有「此前未安装 → 现在已安装」且仍停在安装/配置步时才自动前进。
- * 600ms 延迟仅用于展示完成反馈；向导组件本身始终保持挂载。
- */
-export function installAdvance({ previousInstalled, installed, step }) {
-  if (installed !== true || previousInstalled === true) return null
-  return step === 0 || step === 1 ? 2 : null
-}
-
 function InstallWizard({ status, install, onEnter, onDismiss }) {
-  const [step, setStep] = useState(status.installed === true || install.installed ? 3 : 0)
+  const [step, setStep] = useState(() => initialWizardStep(status, install))
   const [mode, setMode] = useState(status.mode === 'external' ? 'external' : 'lite')
   const [detect, setDetect] = useState({ state: 'idle' })
   const [source, setSource] = useState('release')
@@ -2569,13 +2909,20 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
   const [saved, setSaved] = useState('')
   const [formError, setFormError] = useState('')
   const [started, setStarted] = useState(false)
+  const [startFallback, setStartFallback] = useState(false)
   const [startError, setStartError] = useState('')
+  const [autoDeps, setAutoDeps] = useState(true)
+  const [deps, setDeps] = useState({ state: 'idle', warning: '' })
+  const [pipeline, setPipeline] = useState({ phase: '', message: '' })
+  const [syncSummary, setSyncSummary] = useState(null)
   const lastRequest = useRef(null)
   const lastFile = useRef(null)
+  const autoFlow = useRef(false)
+  const advanceOnce = useRef(false)
 
-  // 每次进入安装步都重新探测平台：失败后切回上一步再进来即可重试。
+  // 进入选择模式/安装步都探测平台，Step 0 的环境预览才有数据；失败可重进重试。
   useEffect(() => {
-    if (step !== 1) return
+    if (step !== 0 && step !== 1) return
     let live = true
     setDetect({ state: 'loading' })
     callAction('kb.detect', {})
@@ -2590,19 +2937,76 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     }
   }, [step])
 
-  // 引擎安装完成时允许直接进下一步，但保留用户手动确认。
   const installed = install.installed || status.installed === true
-  const wasInstalled = useRef(installed)
 
-  // Step 1 安装完成后实时切到完成反馈，并自动进入 Step 2；向导保持挂载、无需刷新。
+  const startEngine = useCallback(async () => {
+    setBusy('start')
+    setStartError('')
+    try {
+      await callAction('kb.start', {})
+      setStarted(true)
+    } catch (err) {
+      setStartError(apiErrorMessage(err))
+    } finally {
+      setBusy('')
+    }
+  }, [])
+
+  // 安装完成后自动串联：补齐 OCR 依赖（失败软降级）→ 拉起并初始化。绝不阻塞主流程。
   useEffect(() => {
-    const previous = wasInstalled.current
-    wasInstalled.current = installed
-    const target = installAdvance({ previousInstalled: previous, installed, step })
+    if (step !== 1 || !installed || autoFlow.current || mode === 'external') return undefined
+    autoFlow.current = true
+    let live = true
+    const run = async () => {
+      let warning = ''
+      if (autoDeps !== false) {
+        if (live) setPipeline({ phase: 'deps', message: '正在补齐本地 OCR 组件（tesseract / poppler）…' })
+        try {
+          const response = await callAction('kb.install.deps', {})
+          warning = depsSoftWarning(response)
+        } catch (err) {
+          warning = depsFailureWarning(err)
+        }
+      }
+      if (!live) return
+      setDeps({ state: 'done', warning })
+      setPipeline({ phase: 'starting', message: '正在拉起并初始化知识库引擎…' })
+      try {
+        await callAction('kb.start', {})
+        if (live) setStarted(true)
+      } catch (err) {
+        if (live) setStartError(apiErrorMessage(err))
+        if (live) setPipeline({ phase: 'error', message: '' })
+        return
+      }
+      if (live) setPipeline({ phase: 'done', message: '' })
+    }
+    run()
+    return () => {
+      live = false
+    }
+  }, [step, installed, autoDeps, mode])
+
+  // 等待 live 状态翻到 running；状态通道异常时 5 秒后按启动返回值兜底推进。
+  useEffect(() => {
+    if (started !== true) return undefined
+    const timer = setTimeout(() => setStartFallback(true), 5000)
+    return () => clearTimeout(timer)
+  }, [started])
+
+  // 启动成功后平滑推进到同步步；只推进一次，避免用户回看安装步时被再次弹走。
+  useEffect(() => {
+    if (advanceOnce.current) return undefined
+    const target = wizardAdvanceAfterStart({
+      step,
+      started: startFallback === true,
+      running: status.running === true && started === true
+    })
     if (target === null) return undefined
+    advanceOnce.current = true
     const timer = setTimeout(() => setStep(target), INSTALL_AUTO_ADVANCE_MS)
     return () => clearTimeout(timer)
-  }, [installed, step])
+  }, [step, started, startFallback, status.running])
 
   const submitUrl = useCallback(async (payload) => {
     setBusy('install')
@@ -2635,6 +3039,10 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
 
   const onInstallRelease = useCallback(async () => {
     if (install.active) return
+    if (installed) {
+      await startEngine()
+      return
+    }
     const release = detect.data && typeof detect.data === 'object' ? detect.data.release : null
     if (!release || release.available !== true) {
       setError(release?.error || '当前没有可用的发布清单')
@@ -2651,7 +3059,7 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     } finally {
       setBusy('')
     }
-  }, [detect.data, install.active])
+  }, [detect.data, install.active, installed, startEngine])
 
   const onUpload = useCallback(
     async (file) => {
@@ -2768,17 +3176,9 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     }
   }, [form, install.embedding])
 
-  const onStart = useCallback(async () => {
-    setBusy('start')
-    setStartError('')
-    try {
-      await callAction('kb.start', {})
-      setStarted(true)
-    } catch (err) {
-      setStartError(apiErrorMessage(err))
-    } finally {
-      setBusy('')
-    }
+  const onSyncDone = useCallback((summary) => {
+    setSyncSummary(summary)
+    setStep(3)
   }, [])
 
   const model = {
@@ -2802,6 +3202,10 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     formError,
     started,
     startError,
+    autoDeps,
+    deps,
+    pipeline,
+    syncSummary,
     onStep: setStep,
     onMode: setMode,
     onSource: setSource,
@@ -2816,7 +3220,9 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     onForm: (key, value) => setForm((current) => ({ ...current, [key]: value })),
     onTest,
     onSave,
-    onStart,
+    onStart: startEngine,
+    onAutoDeps: setAutoDeps,
+    onSyncDone,
     onEnter,
     onDismiss
   }
@@ -4041,7 +4447,7 @@ function LogConsole({
 /** 左栏档案卡暂不进入 UI；组件保留，便于以后恢复。 */
 const SHOW_ENGINE_RAIL = false
 
-/** 低频模型复制：Dialog 覆盖层，关闭后日志 DOM/滚动位置完全不变。 */
+/** 低频模型同步：Dialog 覆盖层，关闭后日志 DOM/滚动位置完全不变。 */
 export function ModelCopyDialog({ open = false, onOpenChange, children }) {
   const close = () => {
     if (typeof onOpenChange === 'function') onOpenChange(false)
@@ -4060,7 +4466,12 @@ export function ModelCopyDialog({ open = false, onOpenChange, children }) {
       children !== undefined
         ? children
         : open === true
-          ? h(ModelCopyPanel, { layout: 'workbench', autoLoad: true, onClose: close })
+          ? h(ModelSyncPanel, {
+              layout: 'workbench',
+              autoLoad: true,
+              bindDefaultKb: true,
+              onClose: close
+            })
           : null
     )
   )
@@ -4228,8 +4639,8 @@ export function EngineTab({ status, actions, retrying, onRetry, onWizard }) {
           h(
             Button,
             { variant: 'ghost', size: 'sm', onClick: () => setModelOpen(true) },
-            h(UiIcon, { name: 'copy' }),
-            '复制模型'
+            h(UiIcon, { name: 'refresh' }),
+            '同步模型'
           )
         )
       ),

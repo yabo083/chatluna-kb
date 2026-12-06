@@ -46,6 +46,7 @@ import { registerModelRoutes } from './src/webui/model-routes.mjs'
 import { createModelBridge } from './src/webui/models.mjs'
 import { createInstaller, DEFAULT_RELEASE_MANIFEST_URL, platformInfo } from './src/engine/installer.mjs'
 import { detectEnvironment } from './src/engine/runtime-probe.mjs'
+import { ensureLocalOcrDeps } from './src/engine/deps-installer.mjs'
 import { resolveScope } from './src/policy/scope.mjs'
 import {
   denied,
@@ -461,6 +462,33 @@ export function apply(ctx, config) {
     installer !== null
       ? installer.status()
       : { supported: false, state: 'unavailable', installed: existsSync(binaryPath) }
+
+  // 本地 OCR 系统组件补齐：非阻塞；失败只返回警告，绝不把核心引擎安装标为失败。
+  // 成功后清空探测缓存并广播 status，让向导/引擎状态页立刻看到 OCR 变绿。
+  async function installDeps() {
+    let result
+    try {
+      result = await ensureLocalOcrDeps({
+        probe: () => probeEnvironment(),
+        logger
+      })
+    } catch (err) {
+      result = {
+        ok: false,
+        skipped: false,
+        ready: false,
+        missing: ['tesseract', 'pdftoppm'],
+        manager: null,
+        message: `本地 OCR 组件安装失败：${sanitizeError(err)}`,
+        code: 'INSTALL_FAILED'
+      }
+    }
+    envProbe.key = ''
+    envProbe.at = 0
+    envProbe.promise = null
+    emitStatus()
+    return result
+  }
 
   // ---- 运行环境探测（只读、60s 缓存；状态快照与 kb.detect 共用） ----------
   const ENV_PROBE_TTL_MS = 60_000
@@ -1185,6 +1213,8 @@ export function apply(ctx, config) {
   // ---- ChatLuna → WeKnora 模型复制桥：列表只读元数据，导入时临时物化密钥 ----
   const modelBridge = createModelBridge({
     ctx,
+    bootstrapFile: join(dataDir, 'bootstrap.json'),
+    defaultKbId: runtime.kbId,
     baseUrl: () => {
       if (runtime.baseUrl !== '') return runtime.baseUrl
       const engineStatus = typeof manager?.status === 'function' ? (manager.status() ?? {}) : {}
@@ -1202,6 +1232,7 @@ export function apply(ctx, config) {
   const listChatlunaModels = () => modelBridge.listChatlunaModels()
   const importChatlunaModel = (input) => modelBridge.importChatlunaModel(input)
   const listWeKnoraModels = () => modelBridge.listWeKnoraModels()
+  const syncChatlunaModels = (input) => modelBridge.syncChatlunaModels(input)
   async function catalog() {
     if (catalogCache !== null && Date.now() - catalogCache.at < CATALOG_TTL_MS) return catalogCache.list
     const list = await client.listKbsRaw()
@@ -1650,6 +1681,7 @@ export function apply(ctx, config) {
         authorize: (context, req) => isWebuiAuthorized(context ?? ctx, req, logger),
         listModels: listChatlunaModels,
         importModel: importChatlunaModel,
+        syncModels: syncChatlunaModels,
         listWeKnoraModels,
         logger
       })
@@ -1683,9 +1715,11 @@ export function apply(ctx, config) {
         cancelInstall,
         testEmbedding,
         saveEmbedding,
+        installDeps,
         // 模型复制：列表已脱敏；导入返回 WeKnora 模型 id/维度，不含密钥。
         listChatlunaModels,
         importChatlunaModel,
+        syncChatlunaModels,
         listWeKnoraModels,
         ruleOptions: readRuleOptions
       })

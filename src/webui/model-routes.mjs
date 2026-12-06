@@ -3,6 +3,7 @@
 //
 //   GET  <prefix>/chatluna-models                 ChatLuna 已配置模型（脱敏）
 //   POST <prefix>/models/import-from-chatluna     一次性复制 { role, providerId, modelId }
+//   POST <prefix>/models/sync-from-chatluna       批量同步 { items, bindDefaultKb }
 //   GET  <prefix>/models                          WeKnora 当前模型（可选回调）
 //
 // 不变量（改动前必读）：
@@ -29,6 +30,7 @@ const VALUE_NODES_MAX = 2000
 const VALUE_ARRAY_MAX = 200
 
 const IMPORT_ROLES = new Set(['embedding', 'chat', 'vlm', 'rerank'])
+const SYNC_MAX_ITEMS = 32
 const CONFLICT_CODES = new Set(['CONFLICT', 'ALREADY_EXISTS', 'DUPLICATE', 'MODEL_EXISTS', 'EXISTS'])
 const VALIDATION_CODES = new Set([
   'INVALID_ARGUMENT',
@@ -299,6 +301,29 @@ function validateImport(body) {
   }
 }
 
+function validateSync(body) {
+  if (!isPlainObject(body)) {
+    throw new ModelRouteError('INVALID_ARGUMENT', '请求体必须是 JSON 对象')
+  }
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    throw new ModelRouteError('INVALID_ARGUMENT', 'items 必须是非空数组')
+  }
+  if (body.items.length > SYNC_MAX_ITEMS) {
+    throw new ModelRouteError('INVALID_ARGUMENT', `items 不能超过 ${SYNC_MAX_ITEMS} 条`)
+  }
+  const items = body.items.map((item, index) => {
+    try {
+      return validateImport(item)
+    } catch (error) {
+      throw new ModelRouteError(
+        'INVALID_ARGUMENT',
+        `items[${index}]：${error instanceof Error ? error.message : '参数无效'}`
+      )
+    }
+  })
+  return { items, bindDefaultKb: body.bindDefaultKb === true }
+}
+
 function statusForError(error) {
   const status = Number(error?.status ?? error?.statusCode)
   if (status === 409) return 409
@@ -323,6 +348,7 @@ function disposeOf(handle) {
  * @param {(ctx: object, req: object) => boolean | Promise<boolean>} options.authorize
  * @param {() => unknown | Promise<unknown>} options.listModels
  * @param {(input: { role: 'embedding' | 'chat' | 'vlm' | 'rerank', providerId: string, modelId: string }) => unknown | Promise<unknown>} options.importModel
+ * @param {(input: { items: Array<{ role: 'embedding' | 'chat' | 'vlm' | 'rerank', providerId: string, modelId: string }>, bindDefaultKb: boolean }) => unknown | Promise<unknown>} [options.syncModels]
  * @param {() => unknown | Promise<unknown>} [options.listWeKnoraModels]
  * @param {object} [options.logger]
  * @returns {() => void} dispose
@@ -350,6 +376,7 @@ export function registerModelRoutes(ctx, options = {}) {
   const authorize = options.authorize
   const listModels = options.listModels
   const importModel = options.importModel
+  const syncModels = typeof options.syncModels === 'function' ? options.syncModels : null
   const listWeKnoraModels =
     typeof options.listWeKnoraModels === 'function' ? options.listWeKnoraModels : null
 
@@ -413,6 +440,47 @@ export function registerModelRoutes(ctx, options = {}) {
     sendJson(res, 200, { success: true, data: sanitizeValue(result ?? null) })
   }
 
+  const syncHandler = async (req, res) => {
+    if (!(await allowed(req))) {
+      sendError(res, 401, 'UNAUTHORIZED', '需要 ChatLuna WebUI 管理员登录')
+      return
+    }
+    if (syncModels === null) {
+      sendError(res, 501, 'NOT_IMPLEMENTED', '当前部署未提供批量模型同步')
+      return
+    }
+
+    let input
+    try {
+      input = validateSync(await readJsonBody(req, maxBytes))
+    } catch (error) {
+      if (error instanceof ModelRouteError) {
+        const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400
+        sendError(res, status, error.code, clipMessage(error.message, '请求无效'))
+        return
+      }
+      logger.error?.('model-routes: cannot read sync body: %s', clipMessage(error?.message, 'error'))
+      sendError(res, 400, 'INVALID_ARGUMENT', '请求体无法解析')
+      return
+    }
+
+    let result
+    try {
+      result = await syncModels(input)
+    } catch (error) {
+      const status = statusForError(error)
+      const code =
+        status === 500
+          ? 'SYNC_FAILED'
+          : safeCode(error?.code, status === 409 ? 'CONFLICT' : 'INVALID_ARGUMENT')
+      logger.error?.('model-routes: sync failed (status %d): %s', status, clipMessage(error?.message, code))
+      const message = status === 500 ? '模型同步失败' : clipMessage(error?.message, '模型同步失败')
+      sendError(res, status, code, message)
+      return
+    }
+    sendJson(res, 200, { success: true, data: sanitizeValue(result ?? null) })
+  }
+
   const weknoraModelsHandler = async (req, res) => {
     if (!(await allowed(req))) {
       sendError(res, 401, 'UNAUTHORIZED', '需要 ChatLuna WebUI 管理员登录')
@@ -437,6 +505,7 @@ export function registerModelRoutes(ctx, options = {}) {
   try {
     registered.push(ctx.server.get(`${prefix}/chatluna-models`, chatlunaModelsHandler))
     registered.push(ctx.server.post(`${prefix}/models/import-from-chatluna`, importHandler))
+    registered.push(ctx.server.post(`${prefix}/models/sync-from-chatluna`, syncHandler))
     registered.push(ctx.server.get(`${prefix}/models`, weknoraModelsHandler))
   } catch (error) {
     for (const handle of registered) {

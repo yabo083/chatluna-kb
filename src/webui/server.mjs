@@ -50,10 +50,12 @@ const RULES_CHARS_MAX = 256 * 1024
  *   installUrl?: (input: {url: string, sha256?: string}) => unknown,
  *   installPath?: (input: {path: string, sha256?: string}) => unknown,
  *   cancelInstall?: () => unknown,
+ *   installDeps?: () => unknown,
  *   testEmbedding?: (input: {baseUrl: string, model?: string, apiKey?: string}) => unknown,
  *   saveEmbedding?: (input: {baseUrl: string, model?: string, apiKeyFile?: string, apiKey?: string, dimension?: number}) => unknown,
  *   listChatlunaModels?: () => unknown,
  *   importChatlunaModel?: (input: {role: 'embedding' | 'chat' | 'vlm' | 'rerank', providerId: string, modelId: string}) => unknown,
+ *   syncChatlunaModels?: (input: {items: Array<{role: string, providerId: string, modelId: string}>, bindDefaultKb: boolean}) => unknown,
  *   listWeKnoraModels?: () => unknown,
  *   ruleOptions?: () => unknown
  * }} deps
@@ -184,6 +186,9 @@ export function registerKbWebUI(ctx, deps) {
     if (has('cancelInstall')) {
       action('kb.install.cancel', async () => installResult(() => settings.cancelInstall()))
     }
+    if (has('installDeps')) {
+      action('kb.install.deps', async () => settled(await settings.installDeps()))
+    }
     if (has('detect')) {
       action('kb.detect', async () => settled(await settings.detect()))
     }
@@ -224,7 +229,7 @@ export function registerKbWebUI(ctx, deps) {
           const message =
             typeof error?.message === 'string' && error.message !== ''
               ? error.message.slice(0, 200)
-              : '模型复制失败'
+              : '模型同步失败'
           throw new ApiError(code, message)
         }
         sub.emit(KB_MODELS_EVENT)
@@ -233,6 +238,27 @@ export function registerKbWebUI(ctx, deps) {
     }
     if (has('listWeKnoraModels')) {
       action('kb.models.weknora', async () => ({ ok: true, models: modelCards(await settings.listWeKnoraModels()) }))
+    }
+    if (has('syncChatlunaModels')) {
+      action('kb.models.syncBatch', async (input) => {
+        const parsed = modelSyncBatchInput(input)
+        let result
+        try {
+          result = await settings.syncChatlunaModels(parsed)
+        } catch (error) {
+          const code =
+            typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(error.code)
+              ? error.code
+              : 'SYNC_FAILED'
+          const message =
+            typeof error?.message === 'string' && error.message !== ''
+              ? error.message.slice(0, 200)
+              : '模型同步失败'
+          throw new ApiError(code, message)
+        }
+        sub.emit(KB_MODELS_EVENT)
+        return { ok: true, result: publicSyncResult(result) }
+      })
     }
 
     // entry：浏览器按 import map 加载 web/client.js，与 index.mjs 同根目录。
@@ -266,6 +292,76 @@ export function registerKbWebUI(ctx, deps) {
     }
     await scope?.dispose?.()
   }
+}
+
+// ---- 批量同步参数/结果 ------------------------------------------------
+const SYNC_ITEMS_MAX = 32
+
+/** 有界批量输入：逐项复用单条校验，按三元组去重；输出新对象。 */
+export function modelSyncBatchInput(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw invalid('input must be an object')
+  }
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw invalid('items must be a non-empty array')
+  }
+  if (input.items.length > SYNC_ITEMS_MAX) {
+    throw invalid(`items must contain at most ${SYNC_ITEMS_MAX} entries`)
+  }
+  const items = []
+  const seen = new Set()
+  for (let index = 0; index < input.items.length; index += 1) {
+    let item
+    try {
+      item = modelImportInput(input.items[index])
+    } catch (error) {
+      throw invalid(`items[${index}]: ${error?.message ?? 'invalid item'}`)
+    }
+    const key = `${item.providerId}\u0000${item.modelId}\u0000${item.role}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    items.push(item)
+  }
+  return { items, bindDefaultKb: input.bindDefaultKb === true }
+}
+
+/** 批量同步结果白名单：统计 + 逐项状态，任何密钥字段都不进入响应。 */
+export function publicSyncResult(input) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const toCount = (value) => {
+    const n = Number(value)
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0
+  }
+  const result = {
+    total: toCount(source.total),
+    imported: toCount(source.imported),
+    skipped: toCount(source.skipped),
+    failed: toCount(source.failed),
+    boundEmbeddingModelId: modelString(source.boundEmbeddingModelId, MODEL_ID_MAX) ?? null,
+    boundEmbeddingModelName: modelString(source.boundEmbeddingModelName, MODEL_NAME_MAX) ?? null,
+    boundSummaryModelId: modelString(source.boundSummaryModelId, MODEL_ID_MAX) ?? null,
+    boundSummaryModelName: modelString(source.boundSummaryModelName, MODEL_NAME_MAX) ?? null,
+    results: []
+  }
+  const warning = modelString(source.bindWarning, MODEL_NAME_MAX)
+  if (warning !== undefined) result.bindWarning = warning
+  for (const raw of Array.isArray(source.results) ? source.results.slice(0, SYNC_ITEMS_MAX) : []) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const item = {
+      providerId: modelString(raw.providerId, MODEL_ID_MAX) ?? '',
+      modelId: modelString(raw.modelId, MODEL_ID_MAX) ?? '',
+      role: modelString(raw.role, MODEL_TYPE_MAX) ?? '',
+      status: modelString(raw.status, MODEL_TYPE_MAX) ?? ''
+    }
+    const name = modelString(raw.name, MODEL_NAME_MAX)
+    if (name !== undefined) item.name = name
+    const created = modelString(raw.createdModelId, MODEL_ID_MAX)
+    if (created !== undefined) item.createdModelId = created
+    const reason = modelString(raw.reason, MODEL_NAME_MAX)
+    if (reason !== undefined) item.reason = reason
+    result.results.push(item)
+  }
+  return result
 }
 
 // ---- 规则选项（只读、脱敏、有界） -----------------------------------------
