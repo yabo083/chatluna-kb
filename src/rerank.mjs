@@ -79,7 +79,7 @@ export function rerankFailureReason(error) {
   if (status === 401 || status === 402 || status === 403) return 'model_unavailable'
   if (status === 429 || status >= 500) return 'upstream_error'
   const message = oneLine(error, 160)
-  if (/NoModel(?:Error)?|no (?:available )?model|model.*(?:not|un)available|not configured|未配置|模型.*(?:不存在|不可用)/iu.test(message)) {
+  if (/NoModel(?:Error)?|no (?:available )?model|model.*(?:not|un)available|model.*not found|unknown model|ambiguous bare model|register an alias|not configured|未配置|模型.*(?:不存在|不可用)/iu.test(message)) {
     return 'model_unavailable'
   }
   if (/abort|timeout|超时|timed out/iu.test(message)) return 'timeout'
