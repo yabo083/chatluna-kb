@@ -17,7 +17,6 @@
   flex-shrink: 0;
   flex-direction: column;
   gap: 0.75rem;
-  border-bottom: 1px solid var(--border);
   background: var(--glass-page, var(--background));
   padding: var(--page-gutter) var(--page-gutter) 0.75rem;
 }
