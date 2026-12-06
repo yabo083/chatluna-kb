@@ -16,6 +16,21 @@ export class PermissionError extends Error {
   }
 }
 
+/** 调用参数缺失/自相矛盾：不是权限拒绝，模型可当场修正后重试。 */
+export class InvalidArgumentError extends Error {
+  code = 'INVALID_ARGUMENT'
+
+  constructor(reason) {
+    super(`INVALID_ARGUMENT: ${String(reason ?? 'invalid argument')}`)
+    this.name = 'InvalidArgumentError'
+  }
+}
+
+/** @returns {InvalidArgumentError} */
+export function invalid(reason) {
+  return new InvalidArgumentError(reason)
+}
+
 /**
  * @param {string} reason 不含知识库名称/ID 的简短原因
  * @returns {PermissionError}
@@ -102,7 +117,11 @@ export async function resolveKbTarget({ requested, defaultKb, spec, client }) {
   if (typeof client?.listKbsRaw !== 'function') throw denied('knowledge base lookup unavailable')
   const raw = String(requested ?? '').trim()
   const target = raw === '' ? String(defaultKb ?? '').trim() : raw
-  if (target === '') throw denied('no knowledge base specified')
+  if (target === '') {
+    throw invalid(
+      'knowledge_base is required because this scope has no default KB; pass a KB id or name from list_kbs'
+    )
+  }
 
   let catalog
   try {
