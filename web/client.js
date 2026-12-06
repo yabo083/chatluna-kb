@@ -1366,7 +1366,12 @@ function keySetOf(value) {
 
 /** 工作站/向导共用的已同步判定；role 缺省时用卡片自身的 type。 */
 export function modelIsSynced(item, role, syncedKeys) {
-  return keySetOf(syncedKeys).has(modelTargetKey(item, role || textOf(item?.type)))
+  const set = keySetOf(syncedKeys)
+  const requested = role || textOf(item?.type)
+  if (requested === 'both') {
+    return set.has(modelTargetKey(item, 'chat')) && set.has(modelTargetKey(item, 'vlm'))
+  }
+  return set.has(modelTargetKey(item, requested))
 }
 
 const MODEL_FILTER_LABELS = {
@@ -1394,7 +1399,26 @@ export function modelProviderLabel(value) {
 function roleFor(item, roles) {
   const key = modelSelectionKey(item)
   const requested = typeof roles === 'object' && roles !== null ? roles[key] : undefined
-  return importRolesFor(item).includes(requested) ? requested : item.type
+  const choices = importRolesFor(item)
+  // 多模态对话模型默认双角色：一次勾选同时注册 KnowledgeQA + VLLM。
+  if (choices.includes('chat') && choices.includes('vlm')) {
+    if (requested === 'both' || requested === 'chat' || requested === 'vlm') return requested
+    return 'both'
+  }
+  return choices.includes(requested) ? requested : item.type
+}
+
+/** 角色选择项：视觉对话模型提供双角色/仅对话/仅视觉。 */
+function roleChoices(item) {
+  const roles = importRolesFor(item)
+  if (roles.includes('chat') && roles.includes('vlm')) return ['both', 'chat', 'vlm']
+  return roles
+}
+
+/** 一个勾选模型展开为一次同步的角色记录列表。 */
+function rolesForSync(item, roles) {
+  const role = roleFor(item, roles)
+  return role === 'both' ? ['chat', 'vlm'] : [role]
 }
 
 /** 已选统计：按实际同步角色（VLM 切换后计入 VLM）分类。 */
@@ -1405,7 +1429,9 @@ export function syncSelectionSummary(models, selectedKeys, roles = {}) {
   for (const item of list) {
     if (!chosen.has(modelSelectionKey(item))) continue
     const role = roleFor(item, roles)
-    if (counts[role] !== undefined) counts[role] += 1
+    for (const one of role === 'both' ? ['chat', 'vlm'] : [role]) {
+      if (counts[one] !== undefined) counts[one] += 1
+    }
   }
   const total = MODEL_TYPE_ORDER.reduce((sum, role) => sum + counts[role], 0)
   const parts = MODEL_TYPE_ORDER.filter((role) => counts[role] > 0).map(
@@ -1536,6 +1562,8 @@ export function syncBatchOutcome(response, items = []) {
     boundEmbeddingModelName: textOf(source.boundEmbeddingModelName) || '',
     boundSummaryModelId: textOf(source.boundSummaryModelId) || '',
     boundSummaryModelName: textOf(source.boundSummaryModelName) || '',
+    boundVlmModelId: textOf(source.boundVlmModelId) || '',
+    boundVlmModelName: textOf(source.boundVlmModelName) || '',
     results
   }
 }
@@ -1579,7 +1607,7 @@ export function applySyncOutcome(state, items, response) {
       (candidate) =>
         textOf(candidate.providerId) === textOf(item.providerId) &&
         textOf(candidate.modelId) === textOf(item.modelId) &&
-        roleFor(candidate, roles) === item.role
+        rolesForSync(candidate, roles).includes(item.role)
     )
     if (model === undefined) continue
     const status = textOf(match.status).toLowerCase()
@@ -1701,7 +1729,7 @@ export function modelCopyView(m = {}) {
     return h(
       'div',
       { className: 'kb-model-inline-role', role: 'group', 'aria-label': '同步为' },
-      importRolesFor(item).map((role) =>
+      roleChoices(item).map((role) =>
         h(
           Button,
           {
@@ -1712,7 +1740,7 @@ export function modelCopyView(m = {}) {
             'aria-pressed': active === role ? 'true' : 'false',
             onClick: doRole(key, role)
           },
-          role === 'vlm' ? '仅视觉' : '对话（含视觉）'
+          role === 'both' ? '对话 + 视觉（推荐）' : role === 'vlm' ? '仅视觉' : '仅对话'
         )
       )
     )
@@ -2041,15 +2069,17 @@ function ModelSyncPanel({
   const sync = useCallback(async () => {
     const chosen = models.filter((item) => selectedKeys.includes(modelSelectionKey(item)))
     if (chosen.length === 0) return
-    if (chosen.length > MODEL_SYNC_LIMIT) {
-      setSyncError(`一次最多同步 ${MODEL_SYNC_LIMIT} 个模型，请减少勾选后再试。`)
+    const items = chosen.flatMap((item) =>
+      rolesForSync(item, roles).map((role) => ({
+        providerId: item.providerId,
+        modelId: item.modelId,
+        role
+      }))
+    )
+    if (items.length > MODEL_SYNC_LIMIT) {
+      setSyncError(`一次最多同步 ${MODEL_SYNC_LIMIT} 条模型记录，请减少勾选后再试。`)
       return
     }
-    const items = chosen.map((item) => ({
-      providerId: item.providerId,
-      modelId: item.modelId,
-      role: roleFor(item, roles)
-    }))
     setSyncing(true)
     setSyncError('')
     setSyncSummary(null)
@@ -2730,16 +2760,18 @@ function wizardBody(m) {
   const ocr = ocrSummary(status)
   const summary = m.syncSummary !== null && typeof m.syncSummary === 'object' ? m.syncSummary : null
   const results = Array.isArray(summary?.results) ? summary.results : []
-  const syncedRows = results
-    .filter((entry) => !['failed', 'error'].includes(textOf(entry.status).toLowerCase()))
-    .map((entry) => ({
-      modelId: textOf(entry.createdModelId) || textOf(entry.modelId) || '—',
-      name: textOf(entry.name) || textOf(entry.modelId) || '—',
-      role: textOf(entry.role)
-    }))
-  const syncedCount = summary
-    ? (finite(summary.imported) ?? 0) + (finite(summary.skipped) ?? 0)
-    : 0
+  const syncedByModel = new Map()
+  for (const entry of results) {
+    if (['failed', 'error'].includes(textOf(entry.status).toLowerCase())) continue
+    const name = textOf(entry.name) || textOf(entry.modelId) || '—'
+    const key = `${textOf(entry.providerId)}|${textOf(entry.modelId)}|${name}`
+    const row = syncedByModel.get(key) ?? { key, name, roles: [] }
+    const role = textOf(entry.role)
+    if (role !== '' && !row.roles.includes(role)) row.roles.push(role)
+    syncedByModel.set(key, row)
+  }
+  const syncedRows = [...syncedByModel.values()]
+  const syncedCount = syncedRows.length
   const ocrLabel =
     ocr.ready === true
       ? '本地高精度 OCR 已就绪'
@@ -2800,9 +2832,13 @@ function wizardBody(m) {
                 syncedRows.map((row) =>
                   h(
                     'span',
-                    { key: `${row.role}:${row.modelId}`, className: 'kb-done-model' },
-                    h('span', { className: 'kb-model-model-id' }, row.name || row.modelId),
-                    h('span', { className: 'kb-done-model-role' }, `· ${modelRoleLabel(row.role)}`)
+                    { key: row.key, className: 'kb-done-model' },
+                    h('span', { className: 'kb-model-model-id' }, row.name),
+                    h(
+                      'span',
+                      { className: 'kb-done-model-role' },
+                      `· ${row.roles.map(modelRoleLabel).join(' + ')}`
+                    )
                   )
                 )
               )
@@ -2819,6 +2855,13 @@ function wizardBody(m) {
                 'span',
                 { className: 'kb-muted-text' },
                 `已自动绑定默认对话模型：${summary.boundSummaryModelName || summary.boundSummaryModelId} ✓`
+              )
+            : null,
+          summary?.boundVlmModelId
+            ? h(
+                'span',
+                { className: 'kb-muted-text' },
+                `已自动绑定默认视觉模型：${summary.boundVlmModelName || summary.boundVlmModelId} ✓`
               )
             : null
         )

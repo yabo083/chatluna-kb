@@ -562,6 +562,8 @@ export async function syncChatlunaModels(input, options = {}) {
   let boundEmbeddingModelName = ''
   let boundSummaryModelId = null
   let boundSummaryModelName = ''
+  let boundVlmModelId = null
+  let boundVlmModelName = ''
   let bindWarning
   if (bindDefaultKb) {
     const embedding = results.find(
@@ -573,6 +575,12 @@ export async function syncChatlunaModels(input, options = {}) {
     const chatModel = results.find(
       (result) =>
         (result.role === 'chat' || result.role === 'vlm') &&
+        typeof result.createdModelId === 'string' &&
+        result.createdModelId !== ''
+    )
+    const vlmModel = results.find(
+      (result) =>
+        result.role === 'vlm' &&
         typeof result.createdModelId === 'string' &&
         result.createdModelId !== ''
     )
@@ -594,10 +602,14 @@ export async function syncChatlunaModels(input, options = {}) {
               boundSummary === '' && chatModel !== undefined
                 ? textOf(chatModel.createdModelId, ID_MAX)
                 : ''
-            if (bound === '' || summaryId !== '') {
+            const vlmId =
+              (kb?.vlmEnabled === true && textOf(kb?.vlmModelId, ID_MAX) !== '') || vlmModel === undefined
+                ? ''
+                : textOf(vlmModel.createdModelId, ID_MAX)
+            if (bound === '' || summaryId !== '' || vlmId !== '') {
               const update =
                 typeof bind.bindEmbedding === 'function'
-                  ? await bind.bindEmbedding(kbId, embedding.createdModelId, summaryId)
+                  ? await bind.bindEmbedding(kbId, embedding.createdModelId, summaryId, vlmId)
                   : { ok: true }
               if (update !== null && typeof update === 'object' && update.ok === false) {
                 bindWarning = sanitizeMessage(update.reason ?? '绑定默认知识库失败')
@@ -609,6 +621,10 @@ export async function syncChatlunaModels(input, options = {}) {
                 if (summaryId !== '') {
                   boundSummaryModelId = summaryId
                   boundSummaryModelName = textOf(chatModel.name, NAME_MAX) || chatModel.modelId
+                }
+                if (vlmId !== '') {
+                  boundVlmModelId = vlmId
+                  boundVlmModelName = textOf(vlmModel.name, NAME_MAX) || vlmModel.modelId
                 }
                 if (bound === '' && typeof bind.persistEmbedding === 'function') {
                   const saved = await bind.persistEmbedding(boundEmbeddingModelId)
@@ -637,6 +653,8 @@ export async function syncChatlunaModels(input, options = {}) {
     boundEmbeddingModelName,
     boundSummaryModelId,
     boundSummaryModelName,
+    boundVlmModelId,
+    boundVlmModelName,
     results
   }
   if (bindWarning !== undefined) result.bindWarning = bindWarning
@@ -998,16 +1016,19 @@ export function createModelBridge(options = {}) {
       id: textOf(kb.id, ID_MAX),
       name: textOf(kb.name, NAME_MAX),
       embeddingModelId: textOf(kb.embedding_model_id ?? kb.embeddingModelId, ID_MAX),
-      summaryModelId: textOf(kb.summary_model_id ?? kb.summaryModelId, ID_MAX)
+      summaryModelId: textOf(kb.summary_model_id ?? kb.summaryModelId, ID_MAX),
+      vlmModelId: textOf(kb.vlm_config?.model_id ?? kb.vlmConfig?.modelId, ID_MAX),
+      vlmEnabled: (kb.vlm_config?.enabled ?? kb.vlmConfig?.enabled) === true
     }
   }
 
-  const bindDefaultKbEmbedding = async (kbId, modelId, summaryModelId = '') => {
+  const bindDefaultKbEmbedding = async (kbId, modelId, summaryModelId = '', vlmModelId = '') => {
     const token = await tokenOf()
     // 走 PATCH：UpdateKnowledgeBase（PUT）要求 name 必填且不接收 embedding_model_id；
-    // PatchKnowledgeBase 明确支持只改 embedding_model_id / summary_model_id。
+    // PatchKnowledgeBase 明确支持只改 embedding_model_id / summary_model_id / vlm_config。
     const body = { embedding_model_id: modelId }
     if (summaryModelId !== '') body.summary_model_id = summaryModelId
+    if (vlmModelId !== '') body.vlm_config = { enabled: true, model_id: vlmModelId }
     const { res, text } = await request(
       'PATCH',
       `/api/v1/knowledge-bases/${encodeURIComponent(kbId)}`,

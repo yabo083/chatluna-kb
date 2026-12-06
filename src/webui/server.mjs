@@ -341,6 +341,8 @@ export function publicSyncResult(input) {
     boundEmbeddingModelName: modelString(source.boundEmbeddingModelName, MODEL_NAME_MAX) ?? null,
     boundSummaryModelId: modelString(source.boundSummaryModelId, MODEL_ID_MAX) ?? null,
     boundSummaryModelName: modelString(source.boundSummaryModelName, MODEL_NAME_MAX) ?? null,
+    boundVlmModelId: modelString(source.boundVlmModelId, MODEL_ID_MAX) ?? null,
+    boundVlmModelName: modelString(source.boundVlmModelName, MODEL_NAME_MAX) ?? null,
     results: []
   }
   const warning = modelString(source.bindWarning, MODEL_NAME_MAX)
