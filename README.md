@@ -19,7 +19,6 @@ ChatLuna v2 的知识库接入插件：通过 WeKnora REST API 提供检索与�
 | `kb_write` | 按需 | write | `ingest_file` / `ingest_text` / `ingest_url` |
 | `kb_manage` | 按需 | write | `reparse` / `delete` |
 
-兼容别名 `weknora_read` / `weknora_write` / `weknora_manage` 只做参数转发，权限规则与主工具完全一致。
 
 权限按会话分流，规则字段：`match`（scene/platform/guildId/userId/minLevel）、`defaultKb`、
 `readableKbs`、`writableKbs`、`manageableKbs`（`*` 表示全部）。规则存储在

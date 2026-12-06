@@ -4,7 +4,6 @@
 //   kb_read   常驻 deferred:false，effect=read   list_kbs / list_docs / search / toc / read
 //   kb_write  按需 deferred:true， effect=write  ingest_file / ingest_text / ingest_url
 //   kb_manage 按需 deferred:true， effect=write  reparse / delete
-// 兼容别名 weknora_read / weknora_write / weknora_manage 仅做 forward，永不直接执行。
 //
 // 权限不变量（改代码前先读）：
 // - 每次 run(input, call) 第一步 `scopeFor(call)`：先 resolveScope，再用 60s 缓存的库目录把
@@ -1552,31 +1551,7 @@ export function apply(ctx, config) {
     }
   })
 
-  // Compatibility aliases: same schema, always deferred, never executed directly.
-  const alias = (aliasName, targetName, args, locales) =>
-    defineTool({
-      name: aliasName,
-      description: `Compatibility alias for ${targetName}; arguments are forwarded as-is.`,
-      locales,
-      args,
-      traits: { effect: targetName === 'kb_read' ? 'read' : 'write', deferred: true },
-      forward: (forwarded) => ({ name: targetName, args: forwarded }),
-      run() {
-        throw new Error(`${aliasName} 只是 ${targetName} 的兼容别名，应转发执行`)
-      }
-    })
-
-  const readAlias = alias('weknora_read', 'kb_read', readArgs, {
-    zh: { description: 'weknora_read 是 kb_read 的兼容别名，参数原样转发；权限规则与 kb_read 完全一致。' }
-  })
-  const writeAlias = alias('weknora_write', 'kb_write', writeArgs, {
-    zh: { description: 'weknora_write 是 kb_write 的兼容别名，参数原样转发；权限规则与 kb_write 完全一致。' }
-  })
-  const manageAlias = alias('weknora_manage', 'kb_manage', manageArgs, {
-    zh: { description: 'weknora_manage 是 kb_manage 的兼容别名，参数原样转发；权限规则与 kb_manage 完全一致。' }
-  })
-
-  for (const tool of [readTool, writeTool, manageTool, readAlias, writeAlias, manageAlias]) {
+  for (const tool of [readTool, writeTool, manageTool]) {
     ctx.effect(() => ctx.tools.define(tool))
   }
 
