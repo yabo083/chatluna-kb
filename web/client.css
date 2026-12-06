@@ -1242,29 +1242,33 @@ div.kb-model-copy-dialog > .kb-model-workbench {
 }
 
 .kb-model-workbench-wizard {
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--card);
+  overflow: visible;
 }
 
-.kb-model-workbench-wizard .kb-model-workbench-header {
-  padding-right: 1.25rem;
+.kb-model-workbench-wizard .kb-model-toolbar {
+  padding: 0 0 0.75rem;
+  border-bottom: 0;
 }
 
 .kb-model-workbench-wizard .kb-model-scroll {
   max-height: 26rem;
   flex: none;
+  padding: 0.25rem 0 0.5rem;
+}
+
+.kb-model-workbench-wizard .kb-model-group-head {
+  background: var(--background);
+}
+
+.kb-model-workbench-wizard .kb-model-dialog-footer {
+  padding: 0.75rem 0 0;
+  border-top: 0;
 }
 
 .kb-done-overview {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--card);
-  padding: 1rem 1.125rem;
+  gap: 1rem;
 }
 
 .kb-done-row {
@@ -1281,6 +1285,12 @@ div.kb-model-copy-dialog > .kb-model-workbench {
   gap: 0.25rem;
 }
 
+.kb-done-text strong {
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
 .kb-done-models {
   display: flex;
   flex-wrap: wrap;
@@ -1292,9 +1302,14 @@ div.kb-model-copy-dialog > .kb-model-workbench {
   max-width: 100%;
   align-items: center;
   gap: 0.25rem;
-  border: 1px solid var(--border);
   border-radius: var(--control-radius);
-  padding: 0.125rem 0.375rem;
+  background: var(--muted);
+  padding: 0.125rem 0.5rem;
+  font-size: 0.75rem;
+}
+
+.kb-done-model-role {
+  color: var(--muted-foreground);
   font-size: 0.75rem;
 }
 
@@ -1332,6 +1347,44 @@ div.kb-model-copy-dialog > .kb-model-workbench {
   width: 100%;
   max-width: 42rem;
   margin-inline: auto;
+}
+
+.kb-wizard-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.kb-wizard-heading {
+  min-width: 0;
+}
+
+.kb-wizard-title {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.kb-wizard-desc {
+  margin: 0.25rem 0 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.kb-wizard-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.kb-wizard .kb-alert-muted,
+.kb-wizard .kb-alert-status {
+  border: 0;
+  background: transparent;
+  padding-inline: 0;
 }
 
 .kb-steps {
@@ -1446,17 +1499,20 @@ div.kb-model-copy-dialog > .kb-model-workbench {
 .kb-detect-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: var(--control-radius);
-  padding: 0.75rem;
+  padding: 0.125rem 0;
   font-size: 0.75rem;
 }
 
-.kb-detect-row > span:last-child {
+.kb-detect-row > span:first-child {
   color: var(--muted-foreground);
+}
+
+.kb-detect-row > span:last-child {
+  color: var(--foreground);
+  text-align: right;
 }
 
 .kb-detect-row > span[data-error='true'] {
@@ -1465,20 +1521,6 @@ div.kb-model-copy-dialog > .kb-model-workbench {
 
 .kb-source-body {
   padding-top: 0.5rem;
-}
-
-.kb-done-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 0.125rem;
-}
-
-.kb-done-text strong {
-  color: var(--foreground);
-  font-size: 0.875rem;
-  font-weight: 500;
 }
 
 /* ---- 居中提示与离线卡 ------------------------------------------------- */

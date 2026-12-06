@@ -1904,18 +1904,18 @@ export function modelCopyView(m = {}) {
   return h(
     'div',
     { className: `kb-model-workbench${wizard ? ' kb-model-workbench-wizard' : ''}` },
-    h(
-      'div',
-      { className: 'kb-model-workbench-header' },
-      wizard
-        ? h('p', { className: 'kb-model-workbench-title' }, '从 ChatLuna 同步模型')
-        : h(DialogTitle, { className: 'kb-model-workbench-title' }, '从 ChatLuna 同步模型'),
-      h(
-        'p',
-        { className: 'kb-model-workbench-subtitle' },
-        '勾选已配置的模型一次性同步到知识库；仅读取配置元数据，不会暴露 API Key。'
-      )
-    ),
+    wizard
+      ? null
+      : h(
+          'div',
+          { className: 'kb-model-workbench-header' },
+          h(DialogTitle, { className: 'kb-model-workbench-title' }, '从 ChatLuna 同步模型'),
+          h(
+            'p',
+            { className: 'kb-model-workbench-subtitle' },
+            '勾选已配置的模型一次性同步到知识库；仅读取配置元数据，不会暴露 API Key。'
+          )
+        ),
     h(
       'div',
       { className: 'kb-model-toolbar' },
@@ -2209,7 +2209,7 @@ function installFeedback(install) {
         : ''
   return h(
     Alert,
-    { 'aria-live': 'polite' },
+    { 'aria-live': 'polite', className: 'kb-alert-status' },
     h(AlertTitle, null, installStateLabel(install.state)),
     h(
       AlertDescription,
@@ -2802,7 +2802,7 @@ function wizardBody(m) {
                     'span',
                     { key: `${row.role}:${row.modelId}`, className: 'kb-done-model' },
                     h('span', { className: 'kb-model-model-id' }, row.name || row.modelId),
-                    h(Badge, { variant: 'outline' }, modelRoleLabel(row.role))
+                    h('span', { className: 'kb-done-model-role' }, `· ${modelRoleLabel(row.role)}`)
                   )
                 )
               )
@@ -2847,8 +2847,7 @@ function wizardBody(m) {
               m.busy === 'start' ? '启动中…' : '重试启动'
             )
           : h(Button, { onClick: () => m.onStep(1) }, '去安装')
-    ),
-    h('p', { className: 'kb-muted-text' }, '首次启动会创建默认知识库并写入 Embedding 配置，可能需要数十秒。')
+    )
   )
 }
 
@@ -2865,27 +2864,23 @@ export function WizardPanel({ model }) {
         'div',
         { className: 'kb-wizard-inner' },
         h(
-          Card,
-          null,
+          'div',
+          { className: 'kb-wizard-header' },
           h(
-            CardHeader,
-            null,
-            h(CardTitle, null, '知识库配置向导'),
-            h(CardDescription, null, '安装并启动本地知识库引擎，直接完成模型同步后即可使用。'),
-            m.onDismiss
-              ? h(
-                  CardAction,
-                  null,
-                  h(Button, { variant: 'outline', size: 'sm', onClick: m.onDismiss }, '稍后设置')
-                )
-              : null
+            'div',
+            { className: 'kb-wizard-heading' },
+            h('h2', { className: 'kb-wizard-title' }, '知识库配置向导'),
+            h(
+              'p',
+              { className: 'kb-wizard-desc' },
+              '安装并启动本地知识库引擎，直接完成模型同步后即可使用。'
+            )
           ),
-          h(
-            CardContent,
-            null,
-            h('div', { className: 'kb-card-stack' }, h(WizardSteps, { step: m.step }), wizardBody(m))
-          )
-        )
+          m.onDismiss
+            ? h(Button, { variant: 'outline', size: 'sm', onClick: m.onDismiss }, '稍后设置')
+            : null
+        ),
+        h('div', { className: 'kb-wizard-body' }, h(WizardSteps, { step: m.step }), wizardBody(m))
       )
     )
   )
