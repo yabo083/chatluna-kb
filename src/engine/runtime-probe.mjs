@@ -60,17 +60,22 @@ function readVersionFile(dir) {
   }
 }
 
-function inspectBinary(binaryPath) {
+function inspectBinary(binaryPath, platform = process.platform) {
   const path = resolve(String(binaryPath ?? ''))
   const info = statSync(path, { throwIfNoEntry: false })
   if (!info || !info.isFile()) {
     return { path: clip(path), installed: false, executable: false, version: null }
   }
   let executable = false
-  try {
-    // 只判断权限位，不执行二进制。
-    executable = (info.mode & 0o111) !== 0
-  } catch {}
+  if (platform === 'win32') {
+    // Windows 没有执行位：已存在的 .exe 即可执行。
+    executable = path.toLowerCase().endsWith('.exe')
+  } else {
+    try {
+      // 只判断权限位，不执行二进制。
+      executable = (info.mode & 0o111) !== 0
+    } catch {}
+  }
   return {
     path: clip(path),
     installed: true,
@@ -118,7 +123,7 @@ export async function detectEnvironment(config = {}) {
   const arch = config.arch ?? process.arch
   const { key, supported } = platformInfo(os, arch)
   const timeoutMs = int(config.timeoutMs, 200, 30_000, DEFAULT_TIMEOUT_MS)
-  const binary = inspectBinary(config.binaryPath ?? '')
+  const binary = inspectBinary(config.binaryPath ?? '', os)
 
   const tessdataCandidates = []
   const explicitTessdata = String(config.tessdataDir ?? '').trim()

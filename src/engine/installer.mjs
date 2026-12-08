@@ -4,8 +4,9 @@
 // - 下载、校验、解压全部流式进行：内存里最多一个 512B tar 头 + 1MiB 元数据；绝不整包读入。
 // - 写入只发生在 <dataDir>/.install-<ts>/raw；每条归档路径都先校验（拒绝绝对路径、..、
 //   符号链接、硬链接、设备/FIFO），校验通过后才原子 rename 到目标；失败不破坏旧版本。
-// - 归档只接受单顶层目录（strip 一层）或裸布局，但必须含 weknora-lite、web/index.html、
-//   config/config.yaml；二进制只 chmod，绝不执行。
+// - 归档只接受单顶层目录（strip 一层）或裸布局，但必须含平台对应的引擎二进制
+//   （win32 为 weknora-lite.exe，其余为 weknora-lite）、web/index.html、config/config.yaml；
+//   二进制只 chmod（Windows 跳过），绝不执行。
 // - 同时只允许一个安装任务；cancel() 幂等，只 abort 当前任务，不删除已安装版本。
 // - 下载/解压/安装受 maxBytes、条目数、解压总量三重上限约束；错误统一带 code。
 // - 发布清单只接受白名单平台、http(s) URL、64 位 sha256 与正整数 size；清单与安装包都受
@@ -40,7 +41,17 @@ const MAX_MANIFEST_BYTES = 256 * 1024
 const MAX_ENTRIES = 200_000
 const MAX_META_BYTES = 1024 * 1024
 const EMIT_INTERVAL_MS = 120
-const REQUIRED_FILES = ['weknora-lite', 'web/index.html', 'config/config.yaml']
+
+// Windows 的可执行文件必须带 .exe；其余平台没有后缀（包内与安装后同名）。
+export function engineBinaryName(platform = process.platform) {
+  return platform === 'win32' ? 'weknora-lite.exe' : 'weknora-lite'
+}
+
+// 必需文件随安装包平台变化：'win32-amd64' → weknora-lite.exe。
+function requiredFiles(platformKey) {
+  const os = String(platformKey ?? '').split('-')[0] || process.platform
+  return [engineBinaryName(os), 'web/index.html', 'config/config.yaml']
+}
 
 // 发布清单默认地址：GitHub releases 的 latest 重定向，可用配置覆盖。
 export const DEFAULT_RELEASE_MANIFEST_URL =
@@ -504,6 +515,14 @@ export function createInstaller(config = {}) {
   const logger = config.logger
   const onStatus = typeof config.onStatus === 'function' ? config.onStatus : null
   const maxUncompressedBytes = Math.max(maxBytes * 8, 512 * 1024 * 1024)
+  // 安装包平台默认取本机平台；测试/离线场景可显式指定（validatePackage 校验 .exe 用）。
+  const hostPlatform = typeof config.platform === 'string' && config.platform.trim()
+    ? config.platform.trim()
+    : process.platform
+  const hostArch = typeof config.arch === 'string' && config.arch.trim()
+    ? config.arch.trim()
+    : process.arch
+  const hostPlatformKey = platformInfo(hostPlatform, hostArch).key
 
   let state = 'idle'
   let bytes = 0
@@ -759,8 +778,8 @@ export function createInstaller(config = {}) {
   }
 
   function releaseBase(options = {}) {
-    const os = options.platform ?? process.platform
-    const arch = options.arch ?? process.arch
+    const os = options.platform ?? hostPlatform
+    const arch = options.arch ?? hostArch
     const { key, supported } = platformInfo(os, arch)
     const manifestUrl = String(options.manifestUrl ?? releaseManifestUrl).trim() || releaseManifestUrl
     return {
@@ -939,14 +958,17 @@ export function createInstaller(config = {}) {
     return rawDir
   }
 
-  async function validatePackage(root) {
-    for (const rel of REQUIRED_FILES) {
+  async function validatePackage(root, platformKey) {
+    for (const rel of requiredFiles(platformKey)) {
       const info = await stat(join(root, rel)).catch(() => null)
       if (!info || !info.isFile()) {
         throw coded('INVALID_PACKAGE', `安装包缺少必需文件 ${rel}`)
       }
     }
-    await chmod(join(root, 'weknora-lite'), 0o755)
+    const os = String(platformKey ?? '').split('-')[0] || process.platform
+    // Windows 没有可执行位，chmod 无意义且会被忽略；只对类 Unix 平台设置。
+    if (os === 'win32') return
+    await chmod(join(root, engineBinaryName(os)), 0o755)
   }
 
   async function readVersion(root) {
@@ -1013,7 +1035,9 @@ export function createInstaller(config = {}) {
       checkAborted(job)
 
       const root = await resolvePackageRoot(rawDir)
-      await validatePackage(root)
+      // 包平台优先按文件名判定（win32-amd64.tar.gz），无平台文件名时退回本机平台。
+      const packagePlatform = platformFromFilename(filename) ?? hostPlatformKey
+      await validatePackage(root, packagePlatform)
       checkAborted(job)
       const versionText = await readVersion(root)
 
@@ -1031,7 +1055,7 @@ export function createInstaller(config = {}) {
       return {
         ok: true,
         version: versionText,
-        platform: platformFromFilename(filename),
+        platform: packagePlatform,
         bytes: written,
         sha256: computed,
         installedAt
@@ -1108,24 +1132,24 @@ export function createInstaller(config = {}) {
   // ---- 公开方法 -----------------------------------------------------------
 
   function detect(overrides = {}) {
-    const os = overrides.platform ?? process.platform
-    const arch = overrides.arch ?? process.arch
+    const os = overrides.platform ?? hostPlatform
+    const arch = overrides.arch ?? hostArch
     const { key, supported } = platformInfo(os, arch)
     return {
       os,
       arch,
       key,
       supported,
-      existing: readExistingSync(),
+      existing: readExistingSync(key),
       manifestUrl: String(overrides.manifestUrl ?? releaseManifestUrl),
       pluginVersion: pluginVersion || null
     }
   }
 
-  function readExistingSync() {
+  function readExistingSync(platformKey = hostPlatformKey) {
     try {
       if (!statSync(targetDir).isDirectory()) return { installed: false, version: null }
-      for (const rel of REQUIRED_FILES) {
+      for (const rel of requiredFiles(platformKey)) {
         if (!statSync(join(targetDir, rel)).isFile()) return { installed: false, version: null }
       }
       let installedVersion = null
@@ -1143,8 +1167,8 @@ export function createInstaller(config = {}) {
 
   // 从发布清单自动选择当前平台安装包：清单/哈希/大小任一不合法都在改状态前失败。
   async function installFromRelease(options = {}) {
-    const os = options.platform ?? process.platform
-    const arch = options.arch ?? process.arch
+    const os = options.platform ?? hostPlatform
+    const arch = options.arch ?? hostArch
     const { key } = platformInfo(os, arch)
     const manifest = await fetchManifest(options)
     const selected = selectRelease(manifest, key)

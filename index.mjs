@@ -37,6 +37,7 @@
 import { randomBytes } from 'node:crypto'
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { access, chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { Schema } from '@chatluna/schema'
 import { defineTool } from '@chatluna/tool'
@@ -50,7 +51,7 @@ import { registerKbWebUI } from './src/webui/server.mjs'
 import { registerInstallRoutes, createInstallStatusBridge } from './src/webui/install-routes.mjs'
 import { registerModelRoutes } from './src/webui/model-routes.mjs'
 import { createModelBridge } from './src/webui/models.mjs'
-import { createInstaller, DEFAULT_RELEASE_MANIFEST_URL, platformInfo } from './src/engine/installer.mjs'
+import { createInstaller, DEFAULT_RELEASE_MANIFEST_URL, engineBinaryName, platformInfo } from './src/engine/installer.mjs'
 import { detectEnvironment } from './src/engine/runtime-probe.mjs'
 import { ensureLocalOcrDeps } from './src/engine/deps-installer.mjs'
 import { resolveScope } from './src/policy/scope.mjs'
@@ -69,8 +70,31 @@ export const inject = ['tools', 'permissions']
 
 const LIST_MAX = 50
 const CATALOG_TTL_MS = 60_000
-const DEFAULT_DATA_DIR = '/root/chatluna/data/chatluna-kb'
-const DEFAULT_BINARY_PATH = DEFAULT_DATA_DIR + '/weknora-lite/weknora-lite'
+// Windows 没有 /root：默认数据根优先 LOCALAPPDATA，其次 APPDATA，最后用户目录。
+// 其余平台保持历史上的 /root/chatluna/data 不变。
+function platformDataRoot(platform = process.platform, env = process.env) {
+  if (platform !== 'win32') return '/root/chatluna/data'
+  const appData = String(env.LOCALAPPDATA ?? '').trim() || String(env.APPDATA ?? '').trim()
+  if (appData !== '') return appData
+  const home = String(env.USERPROFILE ?? '').trim() || homedir()
+  return join(home, 'AppData', 'Local')
+}
+
+export function resolveDataDir(platform = process.platform, env = process.env) {
+  return join(platformDataRoot(platform, env), 'chatluna-kb')
+}
+
+// systemd 只存在于 Linux：Windows 上显式 mode=systemd 一律回退到插件托管的 managed-lite。
+export function resolveMode(requested, platform = process.platform) {
+  const mode = requested === 'external' || requested === 'systemd' || requested === 'managed-lite'
+    ? requested
+    : 'managed-lite'
+  return mode === 'systemd' && platform === 'win32' ? 'managed-lite' : mode
+}
+
+const DEFAULT_DATA_DIR = resolveDataDir()
+const DEFAULT_MEDIA_DIR = join(platformDataRoot(), 'chatluna', 'platform-media')
+const DEFAULT_BINARY_PATH = join(DEFAULT_DATA_DIR, 'weknora-lite', engineBinaryName())
 // chatluna.yml 残留的旧 8891 时代默认值：只有配置仍等于这些历史值时才允许 dataDir 覆盖。
 const HISTORICAL_API_KEY_FILE = '/root/.weknora-ingest-key'
 const HISTORICAL_KB_ID = '711dabcf-90e5-4b40-bf81-62c26b7eccf3'
@@ -259,7 +283,7 @@ export const Config = Schema.object({
   baseUrl: Schema.string().default('http://127.0.0.1:8891').label('WeKnora 后端'),
   knowledgeBaseId: Schema.string().default('711dabcf-90e5-4b40-bf81-62c26b7eccf3').label('默认知识库 ID'),
   apiKeyFile: Schema.string().default('/root/.weknora-ingest-key').label('API key 文件').role('secret'),
-  mediaDir: Schema.string().default('/root/chatluna/data/chatluna/platform-media').label('媒体目录'),
+  mediaDir: Schema.string().default(DEFAULT_MEDIA_DIR).label('媒体目录'),
   extraRoots: Schema.array(Schema.string()).default([]).label('额外允许目录'),
   maxMb: Schema.natural().default(50).label('单文件上限 MB'),
   folder: Schema.string().default('bot').label('入库子目录'),
@@ -358,12 +382,18 @@ const need = (action, value, field) => {
 }
 
 export function apply(ctx, config) {
-  const mode = config.mode === 'external' || config.mode === 'systemd' || config.mode === 'managed-lite'
-    ? config.mode
-    : 'managed-lite'
+  const logger = typeof ctx.logger === 'function' ? ctx.logger('chatluna-kb') : (ctx.logger ?? console)
+  // Windows 没有 systemd：mode=systemd 回退为插件托管的 managed-lite，绝不构造 systemd 控制器。
+  const mode = resolveMode(config.mode, process.platform)
+  if (config.mode === 'systemd' && mode !== 'systemd') {
+    try {
+      logger.warn?.('mode=systemd 在 Windows 上不可用，已回退为 managed-lite（不启动 systemd 单元）')
+    } catch {
+      // 日志失败不影响加载
+    }
+  }
   const managed = mode === 'managed-lite'
   const systemd = mode === 'systemd'
-  const logger = typeof ctx.logger === 'function' ? ctx.logger('chatluna-kb') : (ctx.logger ?? console)
   const dataDir = String(config.engine?.dataDir ?? '').trim() || DEFAULT_DATA_DIR
   const runtime = {
     mode: systemd ? 'systemd' : managed ? 'managed-lite' : 'external',
@@ -413,7 +443,7 @@ export function apply(ctx, config) {
   const configuredBinary = String(config.engine?.binaryPath ?? '').trim()
   const binaryPath = configuredBinary !== '' && configuredBinary !== DEFAULT_BINARY_PATH
     ? configuredBinary
-    : join(dataDir, 'weknora-lite', 'weknora-lite')
+    : join(dataDir, 'weknora-lite', engineBinaryName())
   const engineConfig = { ...config, ...(config.engine ?? {}), binaryPath }
   // 安装向导写出的 <dataDir>/embedding.json 优先于 chatluna.yml 的 config.embedding，
   // 只有重启（restartManaged 重新 ensureBootstrap）才会读取新值。
