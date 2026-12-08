@@ -51,6 +51,7 @@ const RULES_CHARS_MAX = 256 * 1024
  *   installPath?: (input: {path: string, sha256?: string}) => unknown,
  *   cancelInstall?: () => unknown,
  *   installDeps?: () => unknown,
+ *   removeOcr?: () => unknown,
  *   testEmbedding?: (input: {baseUrl: string, model?: string, apiKey?: string}) => unknown,
  *   saveEmbedding?: (input: {baseUrl: string, model?: string, apiKeyFile?: string, apiKey?: string, dimension?: number}) => unknown,
  *   listChatlunaModels?: () => unknown,
@@ -188,6 +189,9 @@ export function registerKbWebUI(ctx, deps) {
     }
     if (has('installDeps')) {
       action('kb.install.deps', async () => settled(await settings.installDeps()))
+    }
+    if (has('removeOcr')) {
+      action('kb.ocr.remove', async () => settled(await settings.removeOcr()))
     }
     if (has('detect')) {
       action('kb.detect', async () => settled(await settings.detect()))

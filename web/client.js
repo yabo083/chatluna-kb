@@ -139,7 +139,6 @@ const INSTALL_STATE_LABELS = {
   verifying: '校验中',
   extracting: '解压中',
   installing: '安装中',
-  installing_deps: '补齐 OCR 组件中',
   starting: '启动中',
   installed: '已安装',
   failed: '失败',
@@ -490,8 +489,31 @@ export function logLineTone(line) {
   return 'info'
 }
 
+const OCR_STATES = new Set(['ready', 'not_installed', 'partial', 'broken', 'disabled'])
+const OCR_SOURCES = new Set(['pack', 'system', 'none'])
+const OCR_STATE_TEXT = {
+  ready: '已就绪',
+  not_installed: '未安装',
+  partial: '组件不完整',
+  broken: '检测异常',
+  disabled: '已禁用'
+}
+const OCR_SOURCE_TEXT = { pack: '组件包', system: '系统', none: '无' }
+
+function stringList(value) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const text = item.trim()
+    if (text !== '' && !out.includes(text)) out.push(text)
+  }
+  return out
+}
+
 /**
  * 解析引擎 /health 的 OCR 体检字段；兼容顶层 ocr 与 health.ocr，缺失时返回 available=false。
+ * 新形状带 state/source/languages；旧引擎只有 ready/依赖布尔值，按字段推导 state。
  * @param {unknown} status
  */
 export function ocrSummary(status) {
@@ -499,34 +521,92 @@ export function ocrSummary(status) {
   const health = source.health !== null && typeof source.health === 'object' ? source.health : {}
   const raw = source.ocr ?? health.ocr
   const ocr = raw !== null && typeof raw === 'object' ? raw : {}
-  const hasOcr = ['ready', 'engine', 'tessdataDir', 'tesseractFound', 'pdftoppmFound'].some(
-    (key) => ocr[key] !== undefined
-  )
+  const hasOcr = [
+    'ready',
+    'state',
+    'source',
+    'engine',
+    'binDir',
+    'tessdataDir',
+    'tesseractFound',
+    'pdftoppmFound',
+    'languages',
+    'missingLanguages'
+  ].some((key) => ocr[key] !== undefined)
   const hasTop = ['tesseractFound', 'pdftoppmFound', 'tessdataDir'].some((key) => source[key] !== undefined)
   if (!hasOcr && !hasTop) {
     return {
       available: false,
       ready: undefined,
+      state: '',
+      stateLabel: '',
+      source: '',
+      sourceLabel: '',
       label: '未知',
       engine: '—',
       tesseractFound: undefined,
       pdftoppmFound: undefined,
-      tessdataDir: ''
+      binDir: '',
+      tessdataDir: '',
+      tesseractPath: '',
+      pdftoppmPath: '',
+      languages: [],
+      missingLanguages: [],
+      version: ''
     }
   }
   const pick = (key) => (ocr[key] !== undefined ? ocr[key] : source[key])
-  const ready = pick('ready')
+  const readyRaw = pick('ready')
+  const tesseractFound = typeof pick('tesseractFound') === 'boolean' ? pick('tesseractFound') : undefined
+  const pdftoppmFound = typeof pick('pdftoppmFound') === 'boolean' ? pick('pdftoppmFound') : undefined
+  const explicitState = textOf(pick('state')).toLowerCase()
+  const ready = readyRaw === true ? true : readyRaw === false ? false : undefined
+  const state = OCR_STATES.has(explicitState)
+    ? explicitState
+    : ready === true
+      ? 'ready'
+      : ready === false
+        ? tesseractFound === true || pdftoppmFound === true
+          ? 'partial'
+          : 'not_installed'
+        : ''
+  const stateKnown = OCR_STATES.has(explicitState)
+  const sourceName = textOf(pick('source')).toLowerCase()
   const engine = typeof ocr.engine === 'string' && ocr.engine.trim() !== '' ? ocr.engine.trim() : 'tesseract'
-  const dir = typeof pick('tessdataDir') === 'string' ? pick('tessdataDir').trim() : ''
+  const dirOf = (key) => (typeof pick(key) === 'string' ? pick(key).trim() : '')
   return {
     available: true,
-    ready: ready === true ? true : ready === false ? false : undefined,
-    label: ready === true ? '本地就绪' : ready === false ? '未就绪' : '未知',
+    ready: state === 'ready' ? true : state !== '' ? false : ready,
+    state,
+    stateLabel: OCR_STATE_TEXT[state] ?? '',
+    source: OCR_SOURCES.has(sourceName) ? sourceName : '',
+    sourceLabel: OCR_SOURCE_TEXT[sourceName] ?? '',
+    // 旧引擎没有 state 时沿用历史文案，避免把「未就绪」误报成具体缺陷。
+    label: stateKnown
+      ? OCR_STATE_TEXT[state] ?? '未知'
+      : ready === true
+        ? '本地就绪'
+        : ready === false
+          ? '未就绪'
+          : '未知',
     engine,
-    tesseractFound: typeof pick('tesseractFound') === 'boolean' ? pick('tesseractFound') : undefined,
-    pdftoppmFound: typeof pick('pdftoppmFound') === 'boolean' ? pick('pdftoppmFound') : undefined,
-    tessdataDir: dir
+    tesseractFound,
+    pdftoppmFound,
+    binDir: dirOf('binDir'),
+    tessdataDir: dirOf('tessdataDir'),
+    tesseractPath: dirOf('tesseractPath'),
+    pdftoppmPath: dirOf('pdftoppmPath'),
+    languages: stringList(pick('languages')),
+    missingLanguages: stringList(pick('missingLanguages')),
+    version: typeof pick('version') === 'string' ? pick('version').trim() : ''
   }
+}
+
+/** 语言列表上限渲染；超出的只报数量，避免长列表撑爆侧栏。 */
+function languageText(list, limit = 6) {
+  if (!Array.isArray(list) || list.length === 0) return ''
+  const head = list.slice(0, limit).join('、')
+  return list.length > limit ? `${head} +${list.length - limit}` : head
 }
 
 function rulesOf(snapshot) {
@@ -2175,8 +2255,8 @@ function ModelSyncPanel({
 // model，便于 SSR 桩测试逐步渲染 0..3。所有网络调用都经由 callAction 或原生
 // fetch，绝不把密钥写进页面文本。
 //
-// 新版 OOBE：模式 → 安装并启动（自动补齐 OCR 依赖、自动拉起）→ 同步模型 →
-// 准备就绪。安装完成后的 deps/start 串联全部软降级，绝不用系统包失败卡死主流程。
+// 新版 OOBE：模式 → 安装并启动（仅拉起引擎，OCR 组件改为按需下载）→ 同步模型 →
+// 准备就绪。安装完成后的 start 串联全部软降级，绝不用可选组件事务卡死主流程。
 
 function TextField({ id, label, value, onChange, placeholder, type, hint, disabled, autoComplete }) {
   return h(
@@ -2259,38 +2339,15 @@ function installFeedback(install) {
 
 const isOkay = (value) => value.state === 'ok'
 
-function platformInstallHint(data) {
-  const platform = typeof data?.platform === 'string' ? data.platform : ''
-  if (/darwin|mac/i.test(platform)) return 'brew install tesseract poppler'
-  if (/alpine/i.test(platform)) return 'apk add --no-cache tesseract-ocr poppler-utils'
-  return 'sudo apt install -y tesseract-ocr poppler-utils'
-}
-
 function ocrReadyOf(status, detect) {
   const fromDetect = detect !== null && typeof detect === 'object' ? ocrSummary(detect) : null
   if (fromDetect !== null && fromDetect.available) return fromDetect
   return ocrSummary(status)
 }
 
-/** deps 动作返回体里的非阻塞告警；安装器失败也只是一条 warning。 */
-export function depsSoftWarning(response) {
-  if (response === null || typeof response !== 'object') return ''
-  if (typeof response.warning === 'string' && response.warning.trim() !== '') return response.warning.trim()
-  if (typeof response.reason === 'string' && response.reason.trim() !== '') return response.reason.trim()
-  if (response.ok === false) {
-    return typeof response.error?.message === 'string'
-      ? response.error.message
-      : typeof response.error === 'string'
-        ? response.error
-        : '本地 OCR 系统组件未能自动补齐'
-  }
-  return ''
-}
-
-export function depsFailureWarning(error) {
-  const reason = apiErrorMessage(error)
-  const detail = reason !== '' && !/unknown action|not registered|未注册/i.test(reason) ? `：${reason}` : ''
-  return `本地 OCR 系统组件未能自动安装${detail}。文本 / Markdown / Office 解析仍可用；如需扫描件识别，请手动运行安装命令。`
+/** 托管引擎且 OCR 组件包可下载时，才给「下载 OCR 组件」入口；系统组件不做移除。 */
+function ocrPackInstallable(status, ocr) {
+  return status?.managed !== false && ocr.ready !== true && ocr.state !== 'disabled' && ocr.source !== 'system'
 }
 
 /** 已安装且运行的实例重进向导时直达同步步；已安装未运行停在安装步自动拉起。 */
@@ -2322,7 +2379,7 @@ function wizardBody(m) {
       ocr.ready === true
         ? '本地 OCR 组件已就绪 ✓'
         : ocr.available && ocr.ready === false
-          ? '本地 OCR 组件未就绪（安装步骤中可自动补齐）'
+          ? '本地 OCR 组件未就绪（扫描件识别为可选能力）'
           : '尚未检测本地 OCR 组件'
     return h(
       'div',
@@ -2423,18 +2480,9 @@ function wizardBody(m) {
       ocr.ready === true
         ? h('p', { className: 'kb-ocr-ready' }, h(UiIcon, { name: 'check' }), '本地 OCR 组件已就绪 ✓')
         : h(
-            'label',
-            { className: 'kb-check-row' },
-            h(Checkbox, {
-              checked: m.autoDeps !== false,
-              onCheckedChange: (next) =>
-                typeof m.onAutoDeps === 'function' ? m.onAutoDeps(next === true) : undefined
-            }),
-            h(
-              'span',
-              null,
-              '自动补齐本地 OCR 解析组件（tesseract / poppler），以支持扫描件与图片识别'
-            )
+            'p',
+            { className: 'kb-muted-text' },
+            '扫描件 / 图片 OCR 为可选能力，暂不安装；安装完成后可在引擎状态页按需下载 OCR 组件。'
           ),
       h(
         Tabs,
@@ -2482,8 +2530,8 @@ function wizardBody(m) {
                       'p',
                       { className: 'kb-muted-text' },
                       ocr.ready
-                        ? '本地高精度 OCR（内置 tessdata_best）已就绪。'
-                        : `扫描件/图片高精度 OCR 将在安装后自动补齐；如需手动安装：${platformInstallHint(detected.data)}`
+                        ? '本地 OCR 已就绪。'
+                        : '扫描件 / 图片 OCR 为可选能力；安装完成后可在引擎状态页按需下载 OCR 组件，不影响文本 / Office 解析。'
                     ),
                     h(
                       'div',
@@ -2577,15 +2625,6 @@ function wizardBody(m) {
       m.pipeline && m.pipeline.message !== ''
         ? h('p', { className: 'kb-muted-text', role: 'status' }, m.pipeline.message)
         : null,
-      m.deps && m.deps.warning !== ''
-        ? h(
-            Alert,
-            { className: 'kb-alert-muted' },
-            h(UiIcon, { name: 'alert-circle' }),
-            h(AlertTitle, null, '本地 OCR 组件未自动补齐（不阻塞安装）'),
-            h(AlertDescription, null, m.deps.warning)
-          )
-        : null,
       m.installed
         ? h(
             Alert,
@@ -2597,7 +2636,7 @@ function wizardBody(m) {
               null,
               running
                 ? '正在进入模型同步；可随时点「上一步」回看安装结果。'
-                : '正在自动补齐本地组件并启动引擎…'
+                : '正在拉起并初始化引擎…'
             )
           )
         : null,
@@ -2774,10 +2813,13 @@ function wizardBody(m) {
   const syncedCount = syncedRows.length
   const ocrLabel =
     ocr.ready === true
-      ? '本地高精度 OCR 已就绪'
-      : ocr.available && ocr.ready === false
-        ? `仅文本 / Office 解析就绪；手动安装：${platformInstallHint(m.detect?.data)}`
-        : 'OCR 状态未知'
+      ? `OCR 已就绪${ocr.sourceLabel !== '' ? ` · 来源：${ocr.sourceLabel}` : ''}${
+          ocr.version !== '' ? ` · v${ocr.version}` : ''
+        }`
+      : ocr.state === 'disabled'
+        ? 'OCR 已在配置中禁用；文本 / Office 解析不受影响'
+        : '文本 / Office 解析已就绪；扫描件 OCR 为可选能力'
+  const canInstallOcr = installed && ocrPackInstallable(status, ocr)
   return h(
     'div',
     { className: 'kb-card-stack' },
@@ -2810,7 +2852,27 @@ function wizardBody(m) {
           'span',
           { className: 'kb-done-text' },
           h('strong', null, ocr.ready === true ? '文档与 OCR 解析' : '文档解析'),
-          h('span', { className: 'kb-muted-text' }, ocrLabel)
+          h('span', { className: 'kb-muted-text' }, ocrLabel),
+          canInstallOcr
+            ? h(
+                'span',
+                { className: 'kb-ocr-action-row' },
+                h(
+                  Button,
+                  {
+                    size: 'sm',
+                    variant: 'outline',
+                    disabled: m.ocrBusy !== '',
+                    onClick: m.onOcrInstall
+                  },
+                  h(UiIcon, { name: 'download' }),
+                  m.ocrBusy === 'install' ? '安装中…' : '下载 OCR 组件'
+                ),
+                m.ocrMessage !== ''
+                  ? h('span', { className: 'kb-muted-text', role: 'status' }, m.ocrMessage)
+                  : null
+              )
+            : null
         )
       ),
       h(
@@ -2867,15 +2929,6 @@ function wizardBody(m) {
         )
       )
     ),
-    m.deps && m.deps.warning !== ''
-      ? h(
-          Alert,
-          { className: 'kb-alert-muted' },
-          h(UiIcon, { name: 'alert-circle' }),
-          h(AlertTitle, null, '本地 OCR 组件未能自动安装'),
-          h(AlertDescription, null, m.deps.warning)
-        )
-      : null,
     m.startError !== '' ? errorAlert(m.startError, '启动失败') : null,
     h(
       'div',
@@ -2949,8 +3002,8 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
   const [started, setStarted] = useState(false)
   const [startFallback, setStartFallback] = useState(false)
   const [startError, setStartError] = useState('')
-  const [autoDeps, setAutoDeps] = useState(true)
-  const [deps, setDeps] = useState({ state: 'idle', warning: '' })
+  const [ocrBusy, setOcrBusy] = useState('')
+  const [ocrMessage, setOcrMessage] = useState('')
   const [pipeline, setPipeline] = useState({ phase: '', message: '' })
   const [syncSummary, setSyncSummary] = useState(null)
   const lastRequest = useRef(null)
@@ -2990,24 +3043,35 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     }
   }, [])
 
-  // 安装完成后自动串联：补齐 OCR 依赖（失败软降级）→ 拉起并初始化。绝不阻塞主流程。
+  // 可选 OCR 组件只在用户点击时安装；安装器绝不再自动下载组件包。
+  const installOcr = useCallback(async () => {
+    setOcrBusy('install')
+    setOcrMessage('')
+    try {
+      const response = await callAction('kb.install.deps', {})
+      if (response !== null && typeof response === 'object' && response.ok === false) {
+        throw new Error(textOf(response.message) || textOf(response.code) || 'OCR 组件安装失败')
+      }
+      setOcrMessage('OCR 组件已安装 ✓')
+      try {
+        const data = await callAction('kb.detect', {})
+        setDetect({ state: 'ok', data })
+      } catch {
+        // 检测失败不影响安装结果，等 live 状态刷新即可。
+      }
+    } catch (err) {
+      setOcrMessage(apiErrorMessage(err))
+    } finally {
+      setOcrBusy('')
+    }
+  }, [])
+
+  // 安装完成后自动串联：拉起并初始化。OCR 组件不再自动安装，绝不阻塞主流程。
   useEffect(() => {
     if (step !== 1 || !installed || autoFlow.current || mode === 'external') return undefined
     autoFlow.current = true
     let live = true
     const run = async () => {
-      let warning = ''
-      if (autoDeps !== false) {
-        if (live) setPipeline({ phase: 'deps', message: '正在补齐本地 OCR 组件（tesseract / poppler）…' })
-        try {
-          const response = await callAction('kb.install.deps', {})
-          warning = depsSoftWarning(response)
-        } catch (err) {
-          warning = depsFailureWarning(err)
-        }
-      }
-      if (!live) return
-      setDeps({ state: 'done', warning })
       setPipeline({ phase: 'starting', message: '正在拉起并初始化知识库引擎…' })
       try {
         await callAction('kb.start', {})
@@ -3023,7 +3087,7 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     return () => {
       live = false
     }
-  }, [step, installed, autoDeps, mode])
+  }, [step, installed, mode])
 
   // 等待 live 状态翻到 running；状态通道异常时 5 秒后按启动返回值兜底推进。
   useEffect(() => {
@@ -3240,8 +3304,8 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     formError,
     started,
     startError,
-    autoDeps,
-    deps,
+    ocrBusy,
+    ocrMessage,
     pipeline,
     syncSummary,
     onStep: setStep,
@@ -3259,7 +3323,7 @@ function InstallWizard({ status, install, onEnter, onDismiss }) {
     onTest,
     onSave,
     onStart: startEngine,
-    onAutoDeps: setAutoDeps,
+    onOcrInstall: installOcr,
     onSyncDone,
     onEnter,
     onDismiss
@@ -4332,9 +4396,153 @@ function OcrDepBadge({ name, found }) {
   )
 }
 
+function ocrTone(ocr) {
+  if (ocr.ready === true) return 'success'
+  if (ocr.state === 'disabled') return 'muted'
+  if (ocr.state === 'broken') return 'danger'
+  if (ocr.state === 'partial' || ocr.state === 'not_installed') return 'warning'
+  return ocr.ready === false ? 'danger' : 'muted'
+}
+
+/** 引擎状态页 OCR 卡片：展示状态/来源/语言，托管模式按需下载或移除可选组件包。 */
 function OcrHealthCard({ status }) {
-  const ocr = ocrSummary(status)
-  const tone = ocr.ready === true ? 'success' : ocr.ready === false ? 'danger' : 'muted'
+  const base = ocrSummary(status)
+  const [detected, setDetected] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [detecting, setDetecting] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [skipped, setSkipped] = useState(false)
+  const ocr = detected ?? base
+  const managed = status?.managed !== false
+  const canInstall = ocrPackInstallable(status, ocr) && !skipped
+  const canRemove = ocr.source === 'pack' && ocr.state !== 'disabled'
+
+  const refresh = async () => {
+    setDetecting(true)
+    setNotice('')
+    try {
+      const data = await callAction('kb.detect', {})
+      const next = ocrSummary(data)
+      if (next.available) setDetected(next)
+      setSkipped(false)
+    } catch (error) {
+      setNotice(apiErrorMessage(error))
+    } finally {
+      setDetecting(false)
+    }
+  }
+
+  const runAction = async (kind) => {
+    const name = kind === 'install' ? 'kb.install.deps' : 'kb.ocr.remove'
+    setBusy(kind)
+    setNotice('')
+    try {
+      const response = await callAction(name, {})
+      if (response !== null && typeof response === 'object' && response.ok === false) {
+        throw new Error(textOf(response.message) || textOf(response.code) || '操作失败')
+      }
+      toast.success(kind === 'install' ? 'OCR 组件已安装' : 'OCR 组件已移除')
+      setSkipped(false)
+      try {
+        const data = await callAction('kb.detect', {})
+        const next = ocrSummary(data)
+        if (next.available) setDetected(next)
+      } catch {
+        // detect 失败时用动作返回体兜底，等 live 状态刷新后再校准。
+        if (response !== null && typeof response === 'object') {
+          setDetected(
+            ocrSummary({
+              ocr: {
+                ready: response.state === 'ready' || response.installed === true,
+                state: textOf(response.state) || (kind === 'install' ? 'ready' : 'not_installed'),
+                source: textOf(response.source) || (kind === 'install' ? 'pack' : 'none'),
+                version: textOf(response.version),
+                languages: response.languages
+              }
+            })
+          )
+        }
+      }
+    } catch (error) {
+      setNotice(apiErrorMessage(error))
+      toast.error(apiErrorMessage(error))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const actions = []
+  if (managed && ocr.state !== 'disabled' && ocr.ready !== true) {
+    if (canInstall) {
+      actions.push(
+        h(
+          Button,
+          {
+            key: 'install',
+            size: 'sm',
+            disabled: busy !== '',
+            onClick: () => runAction('install')
+          },
+          h(UiIcon, { name: 'download' }),
+          busy === 'install' ? '下载中…' : '下载 OCR 组件'
+        )
+      )
+    }
+    actions.push(
+      h(
+        Button,
+        {
+          key: 'detect',
+          variant: 'outline',
+          size: 'sm',
+          disabled: detecting || busy !== '',
+          onClick: refresh
+        },
+        h(UiIcon, { name: 'refresh' }),
+        detecting ? '检测中…' : '重试检测'
+      )
+    )
+    if (canInstall) {
+      actions.push(
+        h(
+          Button,
+          { key: 'skip', variant: 'ghost', size: 'sm', disabled: busy !== '', onClick: () => setSkipped(true) },
+          '跳过'
+        )
+      )
+    }
+  } else if (!managed) {
+    actions.push(
+      h(
+        Button,
+        {
+          key: 'detect',
+          variant: 'outline',
+          size: 'sm',
+          disabled: detecting,
+          onClick: refresh
+        },
+        h(UiIcon, { name: 'refresh' }),
+        detecting ? '检测中…' : '重试检测'
+      )
+    )
+  }
+  if (canRemove) {
+    actions.push(
+      h(
+        Button,
+        {
+          key: 'remove',
+          variant: 'ghost',
+          size: 'sm',
+          disabled: busy !== '',
+          onClick: () => runAction('remove')
+        },
+        busy === 'remove' ? '移除中…' : '移除 OCR 组件'
+      )
+    )
+  }
+
   return h(
     EngineSideCard,
     { title: '解析与 OCR 状态' },
@@ -4343,18 +4551,28 @@ function OcrHealthCard({ status }) {
       { label: 'OCR 状态' },
       h(
         'span',
-        { className: 'kb-ocr-state', 'data-state': ocr.ready === true ? 'ok' : ocr.ready === false ? 'missing' : 'unknown' },
-        h(StatusDot, { tone }),
+        { className: 'kb-ocr-state', 'data-state': ocr.ready === true ? 'ok' : ocr.available ? 'missing' : 'unknown' },
+        h(StatusDot, { tone: ocrTone(ocr) }),
         ocr.available ? ocr.label : '由引擎自动检测'
       )
     ),
     ocr.available
       ? [
-          h('div', { key: 'engine', className: 'kb-side-row' }, h('span', { className: 'kb-side-label' }, '解析引擎'), h('span', { className: 'kb-side-value' }, ocr.engine)),
+          ocr.sourceLabel !== ''
+            ? h(
+                EngineSideRow,
+                { key: 'source', label: '组件来源' },
+                h('span', null, `${ocr.sourceLabel}${ocr.version !== '' ? ` · v${ocr.version}` : ''}`)
+              )
+            : null,
           h(
-            'div',
-            { key: 'deps', className: 'kb-side-row' },
-            h('span', { className: 'kb-side-label' }, '依赖检查'),
+            EngineSideRow,
+            { key: 'engine', label: '解析引擎' },
+            h('span', null, ocr.engine)
+          ),
+          h(
+            EngineSideRow,
+            { key: 'deps', label: '依赖检查' },
             h(
               'span',
               { className: 'kb-side-value kb-ocr-deps' },
@@ -4362,20 +4580,43 @@ function OcrHealthCard({ status }) {
               h(OcrDepBadge, { name: 'pdftoppm', found: ocr.pdftoppmFound })
             )
           ),
-          h(
-            'div',
-            { key: 'tessdata', className: 'kb-side-row' },
-            h('span', { className: 'kb-side-label' }, '词库目录'),
-            h(
-              'span',
-              { className: 'kb-side-value' },
-              ocr.tessdataDir !== ''
-                ? h(CodeValue, { value: ocr.tessdataDir, copy: '复制词库路径' })
-                : h('span', { className: 'kb-muted-text' }, '由引擎自动检测')
-            )
-          )
+          ocr.missingLanguages.length > 0
+            ? h(
+                EngineSideRow,
+                { key: 'missing-languages', label: '缺失语言' },
+                h('span', null, languageText(ocr.missingLanguages))
+              )
+            : null,
+          ocr.languages.length > 0
+            ? h(
+                EngineSideRow,
+                { key: 'languages', label: '已装语言' },
+                h('span', null, languageText(ocr.languages))
+              )
+            : null,
+          ocr.binDir !== '' || ocr.tessdataDir !== ''
+            ? h(
+                EngineSideRow,
+                { key: 'dirs', label: ocr.tessdataDir !== '' ? '词库目录' : '组件目录' },
+                h(CodeValue, { value: ocr.tessdataDir !== '' ? ocr.tessdataDir : ocr.binDir, copy: '复制路径' })
+              )
+            : null
         ]
-      : h('p', { className: 'kb-side-note' }, '当前引擎未返回 OCR 体检字段，解析能力由引擎自动检测。')
+      : h(
+          'p',
+          { className: 'kb-side-note' },
+          '当前引擎未返回 OCR 组件信息；可点「重试检测」或直接安装可选 OCR 组件。'
+        ),
+    actions.length > 0 ? h('div', { className: 'kb-ocr-action-row' }, actions) : null,
+    ocr.state === 'disabled'
+      ? h('p', { className: 'kb-side-note' }, 'OCR 已在插件配置中禁用；文本 / Office 解析不受影响。')
+      : null,
+    !managed && ocr.available
+      ? h('p', { className: 'kb-side-note' }, '外部 WeKnora 的 OCR 组件由远端引擎自行维护，此处仅展示检测结果。')
+      : null,
+    notice !== ''
+      ? h('p', { className: 'kb-side-note', role: 'status' }, notice)
+      : null
   )
 }
 
@@ -4715,10 +4956,10 @@ export function EngineTab({ status, actions, retrying, onRetry, onWizard }) {
             detailRows.map((row) =>
               h(EngineSideRow, { key: row.label, label: row.label }, row.value)
             )
-          ),
-          h(OcrHealthCard, { status })
+          )
         )
       : null,
+    h(OcrHealthCard, { status }),
     h(LogConsole, {
       logs,
       fallback: logFallback,

@@ -3,6 +3,8 @@
 // 不变量：
 // - 只读：只执行 --version/-v 探测与文件 stat/readdir，不安装、不写盘、不启动服务。
 // - 每次外部命令都有超时；命令不存在（ENOENT）视为未安装，绝不抛给调用方。
+// - OCR 组件包模式（ocrMode='pack'）只检查包内 bin/，绝不回退到 PATH；
+//   系统模式（ocrMode='system'）沿用 PATH，且不会设置 tessdata 环境。
 // - 探测结果有界：语言列表最多 32 项，版本/路径按固定长度截断。
 // - 缓存由调用方负责（本模块每次调用都重新探测）。
 import { execFile } from 'node:child_process'
@@ -14,6 +16,7 @@ import { platformInfo } from './installer.mjs'
 const DEFAULT_TIMEOUT_MS = 2_000
 const MAX_LANGUAGES = 32
 const PATH_MAX = 300
+const REQUIRED_LANGUAGES = ['chi_sim', 'eng']
 
 const clip = (value, max = PATH_MAX) => {
   const text = typeof value === 'string' ? value : String(value ?? '')
@@ -48,6 +51,54 @@ function commandAvailable(command, args, timeoutMs, env) {
       resolvePromise(false)
     }
   })
+}
+
+function commandOutput(command, args, timeoutMs, env) {
+  return new Promise((resolvePromise) => {
+    if (typeof command !== 'string' || command.trim() === '') {
+      resolvePromise({ ok: false, text: '' })
+      return
+    }
+    const options = {
+      timeout: timeoutMs,
+      killSignal: 'SIGKILL',
+      maxBuffer: 64 * 1024,
+      windowsHide: true
+    }
+    if (env && typeof env === 'object') options.env = env
+    try {
+      execFile(command, args, options, (err, stdout, stderr) => {
+        if (err !== null && err !== undefined) {
+          resolvePromise({ ok: false, text: String(stderr ?? '') })
+          return
+        }
+        resolvePromise({ ok: true, text: `${String(stdout ?? '')}\n${String(stderr ?? '')}` })
+      })
+    } catch {
+      resolvePromise({ ok: false, text: '' })
+    }
+  })
+}
+
+function parseLanguageList(text) {
+  const names = new Set()
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/)
+    if (fields.length !== 1) continue
+    const name = fields[0]
+    if (name === '' || name.includes(':') || name.includes('/') || name.includes('\\')) continue
+    names.add(name)
+  }
+  return [...names].sort().slice(0, MAX_LANGUAGES)
+}
+
+function withTessdataEnv(env, tessdataDir) {
+  if (tessdataDir === '') return env
+  const base = env && typeof env === 'object' ? env : process.env
+  const next = { ...base }
+  delete next.TESSDATA_PREFIX
+  next.TESSDATA_PREFIX = tessdataDir
+  return next
 }
 
 function readVersionFile(dir) {
@@ -107,6 +158,28 @@ function inspectTessdata(candidates) {
   return { dir: fallback ? clip(fallback) : '', ready: false, languages: [] }
 }
 
+function packToolPath(binDir, name, platform) {
+  if (typeof binDir !== 'string' || binDir.trim() === '') return null
+  const suffix = platform === 'win32' ? '.exe' : ''
+  return join(resolve(binDir), `${name}${suffix}`)
+}
+
+function packToolState(binDir, name, platform) {
+  const path = packToolPath(binDir, name, platform)
+  if (path === null) return { found: false, path: null, executable: false }
+  const info = statSync(path, { throwIfNoEntry: false })
+  if (!info || !info.isFile()) return { found: false, path: clip(path), executable: false }
+  let executable = true
+  if (platform !== 'win32') {
+    try {
+      executable = (info.mode & 0o111) !== 0
+    } catch {
+      executable = false
+    }
+  }
+  return { found: true, path: clip(path), executable }
+}
+
 /**
  * @param {{
  *   platform?: string,
@@ -114,6 +187,9 @@ function inspectTessdata(candidates) {
  *   binaryPath?: string,
  *   dataDir?: string,
  *   tessdataDir?: string,
+ *   ocrBinDir?: string,
+ *   ocrMode?: 'pack' | 'system',
+ *   ocrSource?: 'pack' | 'system' | 'none',
  *   timeoutMs?: number,
  *   env?: NodeJS.ProcessEnv
  * }} config
@@ -124,24 +200,81 @@ export async function detectEnvironment(config = {}) {
   const { key, supported } = platformInfo(os, arch)
   const timeoutMs = int(config.timeoutMs, 200, 30_000, DEFAULT_TIMEOUT_MS)
   const binary = inspectBinary(config.binaryPath ?? '', os)
-
-  const tessdataCandidates = []
-  const explicitTessdata = String(config.tessdataDir ?? '').trim()
-  if (explicitTessdata !== '') tessdataCandidates.push(explicitTessdata)
-  const binaryDir = dirname(resolve(String(config.binaryPath ?? '')))
-  tessdataCandidates.push(join(binaryDir, 'tessdata'))
-  const dataDir = String(config.dataDir ?? '').trim()
-  if (dataDir !== '') {
-    tessdataCandidates.push(join(dataDir, 'weknora-lite', 'tessdata'))
-    tessdataCandidates.push(join(dataDir, 'tessdata'))
-  }
-  const tessdata = inspectTessdata(tessdataCandidates)
-
+  const mode = config.ocrMode === 'pack' ? 'pack' : 'system'
   const env = config.env && typeof config.env === 'object' ? config.env : null
-  const [tesseractFound, pdftoppmFound] = await Promise.all([
-    commandAvailable('tesseract', ['--version'], timeoutMs, env),
-    commandAvailable('pdftoppm', ['-v'], timeoutMs, env)
-  ])
+
+  const explicitTessdata = String(config.tessdataDir ?? '').trim()
+  const commandEnv = withTessdataEnv(env, explicitTessdata)
+  let tesseractFound = false
+  let pdftoppmFound = false
+  let tesseractPath = null
+  let pdftoppmPath = null
+  let languages = []
+  let tessdataDir = explicitTessdata
+  let broken = false
+
+  if (mode === 'pack') {
+    const binDir = String(config.ocrBinDir ?? '').trim()
+    const tess = packToolState(binDir, 'tesseract', os)
+    const pdf = packToolState(binDir, 'pdftoppm', os)
+    tesseractPath = tess.path
+    pdftoppmPath = pdf.path
+    if (tess.found && tess.executable) {
+      tesseractFound = await commandAvailable(tess.path, ['--version'], timeoutMs, commandEnv)
+      broken = tess.found && !tesseractFound
+    }
+    if (pdf.found && pdf.executable) {
+      pdftoppmFound = await commandAvailable(pdf.path, ['-v'], timeoutMs, commandEnv)
+    }
+    // Pack layout is fixed: <packRoot>/bin and <packRoot>/tessdata.
+    if (binDir !== '') {
+      tessdataDir = explicitTessdata || join(dirname(resolve(binDir)), 'tessdata')
+      languages = inspectTessdata([tessdataDir]).languages
+    }
+  } else {
+    ;[tesseractFound, pdftoppmFound] = await Promise.all([
+      commandAvailable('tesseract', ['--version'], timeoutMs, commandEnv),
+      commandAvailable('pdftoppm', ['-v'], timeoutMs, commandEnv)
+    ])
+    tesseractPath = tesseractFound ? 'tesseract' : null
+    pdftoppmPath = pdftoppmFound ? 'pdftoppm' : null
+    if (tesseractFound) {
+      const listed = await commandOutput('tesseract', ['--list-langs'], timeoutMs, commandEnv)
+      if (listed.ok) languages = parseLanguageList(listed.text)
+      else broken = true
+    }
+    // System mode never guesses a project-local tessdata directory: only an
+    // explicit override or tesseract's own --list-langs is authoritative.
+    if (explicitTessdata !== '' && languages.length === 0) {
+      languages = inspectTessdata([explicitTessdata]).languages
+    }
+  }
+
+  const tessdata = {
+    dir: clip(tessdataDir),
+    ready: languages.length > 0,
+    languages
+  }
+  const missingLanguages = REQUIRED_LANGUAGES.filter((language) => !languages.includes(language))
+  const ready = tesseractFound && missingLanguages.length === 0
+  const state = broken
+    ? 'broken'
+    : !tesseractFound
+      ? 'not_installed'
+      : ready && pdftoppmFound
+        ? 'ready'
+        : 'partial'
+  const source =
+    config.ocrSource === 'pack' || config.ocrSource === 'system'
+      ? config.ocrSource
+      : mode === 'pack'
+        ? tesseractFound || pdftoppmFound
+          ? 'pack'
+          : 'none'
+        : tesseractFound || pdftoppmFound
+          ? 'system'
+          : 'none'
+  const binDir = mode === 'pack' ? String(config.ocrBinDir ?? '') : ''
 
   return {
     platform: os,
@@ -156,11 +289,19 @@ export async function detectEnvironment(config = {}) {
     tessdataReady: tessdata.ready,
     tessdataLanguages: tessdata.languages,
     ocr: {
-      ready: tesseractFound && pdftoppmFound && tessdata.ready,
+      ready,
       engine: 'tesseract',
+      mode,
+      source,
+      state,
+      binDir,
       tessdataDir: tessdata.dir,
       tesseractFound,
-      pdftoppmFound
+      pdftoppmFound,
+      tesseractPath,
+      pdftoppmPath,
+      languages: tessdata.languages,
+      missingLanguages
     }
   }
 }

@@ -53,7 +53,7 @@ import { registerModelRoutes } from './src/webui/model-routes.mjs'
 import { createModelBridge } from './src/webui/models.mjs'
 import { createInstaller, DEFAULT_RELEASE_MANIFEST_URL, engineBinaryName, platformInfo } from './src/engine/installer.mjs'
 import { detectEnvironment } from './src/engine/runtime-probe.mjs'
-import { ensureLocalOcrDeps } from './src/engine/deps-installer.mjs'
+import { createOcrPackManager, DEFAULT_OCR_MANIFEST_URL } from './src/engine/ocr-pack.mjs'
 import { resolveScope } from './src/policy/scope.mjs'
 import {
   denied,
@@ -108,6 +108,8 @@ const INSTALL_EVENT = 'chatluna-kb/install'
 const INSTALL_UPLOAD_MAX = 512 * 1024 * 1024
 /** Embedding 连通性测试超时。 */
 const EMBEDDING_TEST_TIMEOUT_MS = 15_000
+/** 默认 OCR 组件发布清单的 Ed25519 公钥（base64 SPKI DER）。私钥绝不入库。 */
+const OCR_PUBLIC_KEY = 'MCowBQYDK2VwAyEAEc+SyRMRrVTE7fMZuvc9ZQFeFx7cxQeEZLX6C/9733k='
 
 const oneLine = (err) => {
   const text = (err instanceof Error ? err.message : String(err ?? '')).replace(/\s+/g, ' ').trim()
@@ -248,12 +250,15 @@ export const Config = Schema.object({
   installMirrors: Schema.array(Schema.string())
     .default([])
     .label('安装包/清单镜像列表（可含 {url} 占位符）'),
+  ocrManifestUrl: Schema.string()
+    .default(DEFAULT_OCR_MANIFEST_URL)
+    .label('OCR 组件签名发布清单 URL（默认 GitHub releases latest；仅 managed-lite 使用）'),
   pluginVersion: Schema.string()
     .default('')
     .label('插件版本（可选；用于校验发布清单 minPluginVersion）'),
   tessdataDir: Schema.string()
     .default('')
-    .label('Tesseract tessdata 目录（可选；默认取引擎目录下 tessdata）'),
+    .label('Tesseract 语言包目录（可选；留空使用 tesseract 自身默认，不再自动搜索引擎目录）'),
   engine: Schema.object({
     binaryPath: Schema.string().default(DEFAULT_BINARY_PATH).label('Lite 二进制路径（默认取 dataDir 下的安装产物）'),
     cwd: Schema.string().label('Lite 子进程工作目录（可选，默认继承插件进程）'),
@@ -505,6 +510,63 @@ export function apply(ctx, config) {
     isInstalled: () => existsSync(binaryPath)
   })
 
+  // ---- 可选签名 OCR 组件包（仅 managed：默认不安装任何系统 OCR 依赖） ----
+  // 不在插件加载时联网；status()/resolveEnv() 只读 state.json，安装由 kb.install.deps 触发。
+  let ocrPack = null
+  if (managed) {
+    try {
+      ocrPack = createOcrPackManager({
+        dataDir,
+        manifestUrl: String(config.ocrManifestUrl ?? '').trim() || DEFAULT_OCR_MANIFEST_URL,
+        mirrors: Array.isArray(config.installMirrors) ? config.installMirrors : [],
+        publicKey: OCR_PUBLIC_KEY,
+        logger,
+        platform: process.platform,
+        arch: process.arch
+      })
+    } catch (err) {
+      ocrPack = null
+      runtime.lastError = logError('ocr-pack', err)
+    }
+  }
+
+  // 只读快照：绝不抛，供探测/状态/WebUI 共用。
+  function ocrPackStatus() {
+    if (ocrPack === null) {
+      return {
+        installed: false,
+        mode: 'system',
+        activeVersion: null,
+        binDir: '',
+        tessdataDir: '',
+        languages: [],
+        source: 'none'
+      }
+    }
+    try {
+      return ocrPack.status()
+    } catch {
+      return {
+        installed: false,
+        mode: 'system',
+        activeVersion: null,
+        binDir: '',
+        tessdataDir: '',
+        languages: [],
+        source: 'none'
+      }
+    }
+  }
+
+  // 托管子进程 env：liteEnv 已合并 OCR 包变量；这里额外允许 engine.env 覆盖（端口仍固定）。
+  function buildEngineEnv() {
+    return {
+      ...liteEnv(),
+      ...(config.engine?.env && typeof config.engine.env === 'object' ? config.engine.env : {}),
+      SERVER_PORT: String(enginePort)
+    }
+  }
+
   // ---- 安装器（仅 managed：负责下载/校验/解包到 <dataDir>/weknora-lite） ----
   let installer = null
   if (managed) {
@@ -531,46 +593,165 @@ export function apply(ctx, config) {
       ? installer.status()
       : { supported: false, state: 'unavailable', installed: existsSync(binaryPath) }
 
-  // 本地 OCR 系统组件补齐：非阻塞；失败只返回警告，绝不把核心引擎安装标为失败。
-  // 成功后清空探测缓存并广播 status，让向导/引擎状态页立刻看到 OCR 变绿。
-  async function installDeps() {
-    let result
+  // OCR component changes can replace or delete the active version directory.
+  // Windows cannot delete/replace a running executable, so stop the managed
+  // child before touching the pack and start a fresh manager afterwards.
+  async function stopEngineForOcr() {
+    if (!managed || manager === null) return false
+    if (startPromise !== null) {
+      try {
+        await startPromise
+      } catch {}
+    }
+    let running = false
     try {
-      result = await ensureLocalOcrDeps({
-        probe: () => probeEnvironment(),
-        logger
-      })
-    } catch (err) {
-      result = {
+      running = manager.status?.()?.running === true
+    } catch {}
+    if (!running) return false
+    try {
+      await manager.stop()
+    } catch {}
+    runtime.baseUrl = ''
+    runtime.readyAt = 0
+    healthCache.at = 0
+    return true
+  }
+
+  async function restartEngineForOcr(wasRunning) {
+    if (!managed || manager === null) return false
+    // 若正好在启动窗口内，先等它结束，避免两套管理器同时持有子进程。
+    if (startPromise !== null) {
+      try {
+        await startPromise
+      } catch {}
+    }
+    const previous = manager
+    manager = createEngineManager(ctx, { ...engineConfig, env: buildEngineEnv() })
+    try {
+      await previous.stop()
+    } catch {}
+    if (wasRunning !== true) return false
+    runtime.baseUrl = ''
+    runtime.readyAt = 0
+    await startEngine()
+    return true
+  }
+
+  // 安装/移除 OCR 组件包：非阻塞失败只会让 OCR 保持未就绪，绝不影响核心引擎。
+  async function installDeps() {
+    if (ocrPack === null) {
+      return {
         ok: false,
-        skipped: false,
-        ready: false,
-        missing: ['tesseract', 'pdftoppm'],
-        manager: null,
-        message: `本地 OCR 组件安装失败：${sanitizeError(err)}`,
-        code: 'INSTALL_FAILED'
+        installed: false,
+        mode: ocrPackStatus().mode,
+        code: 'NOT_MANAGED',
+        message: '当前模式不支持 OCR 组件包安装（仅 managed-lite）'
       }
     }
-    envProbe.key = ''
-    envProbe.at = 0
-    envProbe.promise = null
+    const wasRunning = await stopEngineForOcr()
+    let result
+    try {
+      result = await ocrPack.installFromRelease()
+    } catch (err) {
+      invalidateEnvProbe()
+      emitStatus()
+      try {
+        await restartEngineForOcr(wasRunning)
+      } catch (restartErr) {
+        runtime.lastError = logError('ocr-restart', restartErr)
+      }
+      return {
+        ok: false,
+        installed: false,
+        mode: ocrPackStatus().mode,
+        code: typeof err?.code === 'string' ? err.code : 'INSTALL_FAILED',
+        message: `OCR 组件安装失败：${sanitizeError(err)}`
+      }
+    }
+    invalidateEnvProbe()
     emitStatus()
-    return result
+    try {
+      await restartEngineForOcr(wasRunning)
+    } catch (err) {
+      runtime.lastError = logError('ocr-restart', err)
+    }
+    return { ...result, ok: result?.ok !== false }
+  }
+
+  async function removeOcr() {
+    if (ocrPack === null) {
+      return {
+        ok: false,
+        installed: false,
+        mode: ocrPackStatus().mode,
+        code: 'NOT_MANAGED',
+        message: '当前模式不支持 OCR 组件包移除（仅 managed-lite）'
+      }
+    }
+    const wasRunning = await stopEngineForOcr()
+    let result
+    try {
+      result = await ocrPack.remove()
+    } catch (err) {
+      invalidateEnvProbe()
+      emitStatus()
+      try {
+        await restartEngineForOcr(wasRunning)
+      } catch (restartErr) {
+        runtime.lastError = logError('ocr-restart', restartErr)
+      }
+      return {
+        ok: false,
+        installed: false,
+        mode: ocrPackStatus().mode,
+        code: typeof err?.code === 'string' ? err.code : 'REMOVE_FAILED',
+        message: `OCR 组件移除失败：${sanitizeError(err)}`
+      }
+    }
+    invalidateEnvProbe()
+    emitStatus()
+    try {
+      await restartEngineForOcr(wasRunning)
+    } catch (err) {
+      runtime.lastError = logError('ocr-restart', err)
+    }
+    return { ...result, ok: result?.ok !== false }
   }
 
   // ---- 运行环境探测（只读、60s 缓存；状态快照与 kb.detect 共用） ----------
   const ENV_PROBE_TTL_MS = 60_000
   const envProbe = { key: '', at: 0, promise: null }
   const tessdataConfig = String(config.tessdataDir ?? '').trim()
+
+  function invalidateEnvProbe() {
+    envProbe.key = ''
+    envProbe.at = 0
+    envProbe.promise = null
+  }
+
   function probeEnvironment() {
-    const key = [binaryPath, dataDir, tessdataConfig].join('|')
+    const pack = ocrPackStatus()
+    const packMode = pack.mode === 'pack' && pack.installed === true ? 'pack' : 'system'
+    const effectiveTessdata = packMode === 'pack' ? pack.tessdataDir : tessdataConfig
+    const key = [
+      binaryPath,
+      dataDir,
+      tessdataConfig,
+      packMode,
+      pack.activeVersion ?? '',
+      pack.binDir ?? '',
+      pack.tessdataDir ?? ''
+    ].join('|')
     if (envProbe.promise !== null && envProbe.key === key && Date.now() - envProbe.at < ENV_PROBE_TTL_MS) {
       return envProbe.promise
     }
     const pending = detectEnvironment({
       binaryPath,
       dataDir,
-      tessdataDir: tessdataConfig
+      tessdataDir: effectiveTessdata,
+      ocrBinDir: packMode === 'pack' ? pack.binDir : undefined,
+      ocrMode: packMode,
+      ocrSource: packMode === 'pack' ? 'pack' : undefined
     }).catch((err) => {
       // 探测失败只降级为未知字段，绝不影响状态/安装动作。
       runtime.lastError = runtime.lastError || logError('probe', err)
@@ -584,15 +765,23 @@ export function apply(ctx, config) {
         engineInstalled: existsSync(binaryPath),
         tesseractFound: false,
         pdftoppmFound: false,
-        tessdataDir: tessdataConfig,
+        tessdataDir: effectiveTessdata,
         tessdataReady: false,
         tessdataLanguages: [],
         ocr: {
           ready: false,
           engine: 'tesseract',
-          tessdataDir: tessdataConfig,
+          mode: packMode,
+          source: packMode === 'pack' ? 'pack' : 'none',
+          state: 'not_installed',
+          binDir: '',
+          tessdataDir: effectiveTessdata,
           tesseractFound: false,
-          pdftoppmFound: false
+          pdftoppmFound: false,
+          tesseractPath: null,
+          pdftoppmPath: null,
+          languages: [],
+          missingLanguages: ['chi_sim', 'eng']
         }
       }
     })
@@ -729,6 +918,7 @@ export function apply(ctx, config) {
 
   async function statusSnapshot() {
     const env = await probeEnvironment()
+    const pack = ocrPackStatus()
     const shared = {
       mode: runtime.mode,
       managed: managed || systemd,
@@ -750,7 +940,8 @@ export function apply(ctx, config) {
       tessdataDir: env.tessdataDir,
       tessdataReady: env.tessdataReady,
       tessdataLanguages: env.tessdataLanguages,
-      ocr: env.ocr,
+      ocr: { ...env.ocr, pack, version: pack.activeVersion ?? '' },
+      ocrPack: pack,
       releaseManifestUrl: String(config.releaseManifestUrl || DEFAULT_RELEASE_MANIFEST_URL),
       // 只读安装器清单缓存（detect/安装后刷新），状态快照本身不发网络请求。
       release: installer !== null
@@ -836,6 +1027,8 @@ export function apply(ctx, config) {
     }
     const configuredSetupFile = String(config.setupTokenFile ?? '').trim()
     const setupToken = readOrCreate(configuredSetupFile === '' ? join(dataDir, 'setup-token') : configuredSetupFile, 32)
+    // OCR 环境只在有效组件包存在时注入；系统模式绝不设置，避免遮蔽 PATH 探测。
+    const ocrEnv = ocrPack !== null ? ocrPack.resolveEnv() : {}
     return {
       WEKNORA_KB_ONLY: 'true',
       DB_DRIVER: 'sqlite',
@@ -848,7 +1041,8 @@ export function apply(ctx, config) {
       SERVER_PORT: String(enginePort),
       WEKNORA_LITE_SETUP_TOKEN: setupToken,
       JWT_SECRET: readOrCreate(join(dataDir, 'jwt-secret'), 32),
-      SYSTEM_AES_KEY: readOrCreate(join(dataDir, 'system-aes-key'), 32)
+      SYSTEM_AES_KEY: readOrCreate(join(dataDir, 'system-aes-key'), 32),
+      ...ocrEnv
     }
   }
 
@@ -1017,6 +1211,7 @@ export function apply(ctx, config) {
 
   async function detect() {
     const env = await probeEnvironment()
+    const pack = ocrPackStatus()
     const manifestUrl = String(config.releaseManifestUrl || DEFAULT_RELEASE_MANIFEST_URL)
     const base = installer !== null
       ? installer.detect()
@@ -1076,7 +1271,8 @@ export function apply(ctx, config) {
       tessdataDir: env.tessdataDir,
       tessdataReady: env.tessdataReady,
       tessdataLanguages: env.tessdataLanguages,
-      ocr: env.ocr
+      ocr: { ...env.ocr, pack, version: pack.activeVersion ?? '' },
+      ocrPack: pack
     }
   }
 
@@ -1629,14 +1825,8 @@ export function apply(ctx, config) {
   if (managed) {
     try {
       // manager 读扁平键（binaryPath/dataDir/port/...），engine 子对象原样保留以兼容两种读法。
-      // env 由这里统一生成并透传，二进制只监听 127.0.0.1。
-      const env = {
-        ...liteEnv(),
-        ...(config.engine?.env && typeof config.engine.env === 'object' ? config.engine.env : {}),
-        // 端口只认 schema 配置，避免 env 覆盖出监听面。
-        SERVER_PORT: String(enginePort)
-      }
-      manager = createEngineManager(ctx, { ...engineConfig, env })
+      // env 由 buildEngineEnv 统一生成（含按需 OCR 组件变量），二进制只监听 127.0.0.1。
+      manager = createEngineManager(ctx, { ...engineConfig, env: buildEngineEnv() })
     } catch (err) {
       manager = null
       runtime.lastError = logError('engine', err)
@@ -1761,6 +1951,7 @@ export function apply(ctx, config) {
         testEmbedding,
         saveEmbedding,
         installDeps,
+        removeOcr,
         // 模型复制：列表已脱敏；导入返回 WeKnora 模型 id/维度，不含密钥。
         listChatlunaModels,
         importChatlunaModel,

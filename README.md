@@ -32,7 +32,8 @@ ChatLuna v2 的知识库接入插件：通过 WeKnora REST API 提供检索与�
   启动异步执行，失败只写入状态、不阻塞插件加载；崩溃带指数退避重启。
 - **external**：连接已有 WeKnora 服务（`baseUrl`，默认 `http://127.0.0.1:8891`）。
   不 spawn 任何进程，也不注册安装路由。`/kb-proxy` 与规则编辑仍可用。
-- **systemd**：由独立 systemd 单元托管（`systemdUnit`，必须为 `*.service`）。插件只做
+- **systemd**：由独立 systemd 单元托管（`systemdUnit`，必须为 `*.service`）。仅 Linux
+  可用；Windows 上显式配置 `systemd` 会回退为 `managed-lite` 并记录一条警告。插件只做
   `systemctl`/`journalctl` 白名单调用与健康检查，绝不 spawn 或 start/stop 单元。
   已显式配置 `mode: systemd` 的实例行为不变。
 
@@ -61,11 +62,68 @@ managed-lite 需要引擎二进制已安装（见下方向导）。未安装时�
 - 配置项 `releaseManifestUrl` 可覆盖；`installMirrors` 接受带 `{url}` 占位符的镜像，
   清单与安装包都会按“主地址 → 镜像”顺序回退。
 - 清单形状：`{version, minPluginVersion, platforms: {"linux-amd64": {url, sha256, size}, ...}}`。
-  安装器按 `process.platform`/`arch` 映射到 `linux-amd64` / `linux-arm64`，条目缺失、
+  安装器按 `process.platform`/`arch` 映射到 `linux-amd64` / `linux-arm64` / `win32-amd64`，条目缺失、
   地址非 http(s)、sha256/size 非法或下载后不匹配都会明确报错，绝不跳过校验。
-- 发布包内嵌 `tessdata/`（与二进制同级）会原样解出；安装器只要求
-  `weknora-lite`、`web/index.html`、`config/config.yaml`，额外目录不影响安装。
+- 引擎发布包只要求 `weknora-lite`（Windows 为 `weknora-lite.exe`）、`web/index.html`、
+  `config/config.yaml`，包内额外目录会原样解出但不影响安装。OCR 的二进制与 `tessdata/`
+  不再由引擎包提供，见下方“可选 OCR 组件包”。安装器按发布清单的 `win32-amd64` /
+  `linux-amd64` / `linux-arm64` 自动选择当前平台。
 - `pluginVersion` 可选；配置后若低于清单 `minPluginVersion` 会拒绝自动安装。
+
+## 可选 OCR 组件包（签名下载）
+
+默认安装**不包含** tesseract/poppler/tessdata，也不会调用 `apt`、`sudo`、`brew` 或任何包管理器。
+扫描件 OCR 由独立的、签名的平台组件包提供：
+
+- 配置项 `ocrManifestUrl` 覆盖签名清单地址，默认
+  `https://github.com/yabo083/weknora-lite-kb/releases/download/ocr-latest/ocr-release.json`；
+  `installMirrors` 中带 `{url}` 的镜像同样用于清单与包下载回退。
+- WebUI 动作 `kb.install.deps`（安装/重试）与 `kb.ocr.remove`（移除并回退系统组件）。
+- 清单签名文件为 `${ocrManifestUrl}.sig`（base64 Ed25519）。插件内置固定公钥，**先验签后**
+  才会读取清单里的 URL/sha256/size；签名不匹配、平台条目缺失、非 http(s) 地址、哈希/大小
+  不一致都会拒绝安装。
+- 解包只接受单个顶层目录与普通文件/目录，拒绝绝对路径、`..`、符号链接、硬链接、设备/FIFO、
+  超量条目与超量字节；随后用 `execFile` 自检 `tesseract --version`、`tesseract --list-langs`、
+  `pdftoppm -v`，并校验 `bin/`、`tessdata/chi_sim.traineddata`、`tessdata/eng.traineddata`
+  与许可/声明文件。
+- 安装目标为 `<dataDir>/ocr/<version>/`，活动状态写入 `<dataDir>/ocr/state.json`（0600）。
+  仅保留最近两个版本；移除时先切回 system 再删目录。系统已安装的 OCR 只探测、不修改。
+- 托管引擎运行时重启后注入 `WEKNORA_OCR_BIN_DIR` / `WEKNORA_TESSDATA_DIR`，并把包内 `bin/`
+  前置到子进程 `PATH`（兼容只使用 `exec.LookPath` 的旧引擎）；system 模式不设置任何 OCR 环境变量，
+  继续按系统 PATH 探测。
+- 离线包上传（同签名的本地 tar.gz）为后续能力，本轮未实现。
+
+发布签名使用 `scripts/sign-ocr-manifest.mjs`，私钥只从 `OCR_SIGNING_KEY_FILE` 或
+`OCR_SIGNING_KEY` 读取，绝不回退到仓库内密钥：
+
+```bash
+OCR_SIGNING_KEY_FILE=/root/chatluna/data/chatluna-kb/ocr-signing-key.pem \
+  node scripts/sign-ocr-manifest.mjs ocr-release.json   # 生成 ocr-release.json.sig
+```
+
+组件包布局（脚本只打包、不构建 Tesseract/Poppler，二进制需由发布流程提供）：
+
+```text
+ocr-tools/
+├── bin/tesseract[.exe]
+├── bin/pdftoppm[.exe]
+├── tessdata/chi_sim.traineddata
+├── tessdata/eng.traineddata
+└── LICENSE / NOTICE / LICENSES/
+```
+
+```bash
+OCR_PACK_PLATFORM=linux-amd64 \
+OCR_PACK_VERSION=2026.12.0 \
+OCR_PACK_SOURCE_DIR=/path/to/ocr-tools \
+OCR_PACK_URL_BASE=https://github.com/yabo083/weknora-lite-kb/releases/download/ocr-2026.12.0 \
+OCR_PACK_OUT=dist/ocr \
+OCR_SIGNING_KEY_FILE=/path/to/key.pem \
+  node scripts/package-ocr-pack.mjs
+```
+
+脚本会生成 `ocr-tools-<platform>.tar.gz`、合并/写入 `ocr-release.json`，并在提供密钥时生成
+`ocr-release.json.sig`。发布时把三个文件一起上传到同一 release；插件按平台选择条目。
 
 ### `kb.detect` 字段
 
@@ -81,9 +139,20 @@ managed-lite 需要引擎二进制已安装（见下方向导）。未安装时�
   "release": {"ok": true, "available": true, "version": "0.9.0", "url": "https://…"},
   "tesseractFound": true,
   "pdftoppmFound": true,
-  "tessdataDir": "<dataDir>/weknora-lite/tessdata",
+  "tessdataDir": "<dataDir>/ocr/2026.12.0/tessdata",
   "tessdataReady": true,
-  "ocr": {"ready": true, "engine": "tesseract", "tessdataDir": "…", "tesseractFound": true, "pdftoppmFound": true}
+  "ocr": {
+    "ready": true,
+    "engine": "tesseract",
+    "mode": "pack",
+    "source": "pack",
+    "state": "ready",
+    "tesseractPath": "<dataDir>/ocr/2026.12.0/bin/tesseract",
+    "pdftoppmPath": "<dataDir>/ocr/2026.12.0/bin/pdftoppm",
+    "languages": ["chi_sim", "eng"],
+    "missingLanguages": []
+  },
+  "ocrPack": {"installed": true, "mode": "pack", "activeVersion": "2026.12.0", "source": "pack"}
 }
 ```
 
@@ -97,12 +166,13 @@ managed-lite 需要引擎二进制已安装（见下方向导）。未安装时�
 
 ## 离线包上传
 
-在向导第 2 步选择“上传离线包”，选择 `weknora-lite-kb-linux-amd64.tar.gz`。浏览器以流方式
+在向导第 2 步选择“上传离线包”，选择对应平台的包（如
+`weknora-lite-kb-linux-amd64.tar.gz` 或 `weknora-lite-kb-win32-amd64.tar.gz`）。浏览器以流方式
 直接上传，服务端按块计数、不整体驻留内存；可同时提供 sha256 由服务端强制校验。安装目标为
 `<dataDir>/weknora-lite/`，包内根目录 `weknora-lite-kb/` 会被展开到该目录。
 
 同一个包也可用 `kb.install.path` 从服务器本地绝对路径安装（自动下载失败/无外网时使用）。
-包内 `tessdata/` 与二进制同级，安装后直接可用；额外目录（`migrations/` 等）会被保留。
+引擎包不再包含 OCR 组件；包内额外目录（`migrations/` 等）会被保留，OCR 按“可选 OCR 组件包”另行下载。
 
 ## 目录布局
 
@@ -111,9 +181,13 @@ managed-lite 需要引擎二进制已安装（见下方向导）。未安装时�
 ```
 <dataDir>/
 ├── weknora-lite/            # 安装产物（二进制、web/、config/）
-│   └── weknora-lite
+│   └── weknora-lite(.exe)   # Windows 为 weknora-lite.exe
 ├── weknora.db               # SQLite 主库
 ├── files/                   # 本地文件存储
+├── ocr/                     # 可选签名 OCR 组件包（0700）
+│   ├── <version>/bin/       # tesseract / pdftoppm
+│   ├── <version>/tessdata/  # chi_sim / eng 语言包
+│   └── state.json           # 活动版本与来源（0600）
 ├── rules.json               # 权限分流规则（0600）
 ├── embedding.json           # 向导保存的 Embedding 配置（0600）
 ├── embedding.key            # 向导填写的 Embedding API key（0600）
@@ -165,7 +239,8 @@ ChatLuna 侧把插件项 `name` 指向本包入口（`index.mjs`）即可；继�
   并重启引擎使其生效。
 - **引擎启动失败**：查看 WebUI 引擎页日志尾部（有界 50 行）与 `lastError`；常见原因是未安装、
   端口占用、数据目录不可写。
-- **安装后仍提示未安装**：确认二进制位于 `<dataDir>/weknora-lite/weknora-lite` 且可执行。
+- **安装后仍提示未安装**：确认二进制位于 `<dataDir>/weknora-lite/weknora-lite`
+  （Windows 为 `weknora-lite.exe`）且可执行。
 
 ## 安全边界
 
