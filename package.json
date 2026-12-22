@@ -1,6 +1,6 @@
 {
   "name": "chatluna-plugin-kb",
-  "version": "3.0.0-alpha.0",
+  "version": "3.0.0-alpha.1",
   "description": "ChatLuna v2 纯 v2 私人知识库插件：两表存储、Worker 解析、懒索引、混合召回与多模态检索",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -16,6 +16,7 @@
   },
   "files": [
     "lib",
+    "dist",
     "src",
     "client",
     "scripts",
@@ -26,7 +27,7 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs && node scripts/build-client.mjs",
     "prepack": "npm run build",
     "test": "node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit"
@@ -59,7 +60,9 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "@cordisjs/unyaml": "^3.0.0",
+    "vite": "^8.4.1"
   },
   "publishConfig": {
     "access": "public"
