@@ -13,6 +13,17 @@ import { build } from 'vite'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'dist')
+const PLATFORM_MODULES = new Set([
+  '@chatluna/ui-client/client',
+  '@chatluna/ui-kit',
+  '@chatluna/ui-storage',
+  'react',
+  'react/jsx-runtime',
+  'react/jsx-dev-runtime',
+  'react-dom',
+  'react-dom/client',
+  'react-router'
+])
 
 await build({
   root,
@@ -33,11 +44,7 @@ await build({
       cssFileName: 'client'
     },
     rollupOptions: {
-      external: (id) =>
-        !id.startsWith('.') &&
-        !id.startsWith('/') &&
-        !id.startsWith('\0') &&
-        !/^[A-Za-z]:[\\/]/.test(id),
+      external: (id) => PLATFORM_MODULES.has(id),
       output: {
         entryFileNames: 'client.js',
         chunkFileNames: '[name]-[hash].js',
