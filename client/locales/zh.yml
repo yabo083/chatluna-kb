@@ -1,0 +1,828 @@
+title: 知识库
+tabs.knowledge: 知识库
+tabs.settings: 设置
+tabs.permissions: 权限
+stats.docs: 文档
+stats.chunks: 分块
+stats.vectors: 向量
+stats.chars: 字符
+stats.pending: 待处理
+stats.processing: 处理中
+stats.failed: 失败
+stats.pendingTranscribe: 待转写
+stats.completed: 已完成
+list.searchPlaceholder: 搜索知识库名称或描述
+list.sortLabel: 排序知识库
+list.sort.default: 默认排序
+list.sort.name: 按名称
+list.sort.docs: 按文档数
+list.sort.chunks: 按分块数
+list.viewToggle: 知识库视图切换
+list.viewCard: 卡片
+list.viewList: 列表
+list.open: 进入
+list.create: 新建
+list.summary.kbs: 知识库
+list.summary.docs: 文档
+list.summary.chunks: 分块
+list.summary.vectors: 向量
+list.emptyTitle: 暂无知识库
+list.emptyHint: 请在 chatluna-kb-v3 配置的 knowledgeBases 中添加知识库后刷新。
+list.noMatchTitle: 没有匹配的知识库
+list.noMatchHint: 换个关键词再试。
+list.noDescription: 暂无描述
+list.columns.kb: 知识库
+list.columns.docs: 文档
+list.columns.chunks: 分块
+list.columns.vectors: 向量
+list.columns.actions: 操作
+workbench.backToList: 返回知识库列表
+workbench.viewToggle: 文档视图切换
+workbench.viewList: 列表
+workbench.viewCard: 卡片
+workbench.statusFilter: 状态筛选
+workbench.filterByStatus: '筛选「{status}」文档'
+workbench.allStatusesHint: 显示全部状态的文档
+workbench.docCount: '共 {count} 篇文档'
+workbench.facts.docs: '{count} 篇'
+workbench.facts.chunks: '{count} 分块'
+workbench.facts.vectors: '{count} 向量'
+workbench.facts.chars: '{count} 字符'
+workbench.transcribePending: 转写待处理
+workbench.transcribing: 转写中…
+workbench.transcribePendingHint: 将库内待转写的图片、扫描件与音频加入后台转写队列
+actions.ingest: 新增
+actions.properties: 知识库属性
+actions.rebuild: 重建索引
+actions.reparse: 重新解析
+actions.reparsing: 解析中…
+actions.retry: 重试
+actions.edit: 编辑
+actions.save: 保存
+actions.saving: 保存中…
+actions.delete: 删除
+actions.refresh: 刷新
+actions.cancel: 取消
+actions.confirm: 确认
+actions.close: 关闭
+actions.upload: 上传
+doclist.title: 文档列表
+doclist.allStatuses: 全部状态
+doclist.empty: 暂无文档
+doclist.emptyHint: 点击「入库」添加文本、文件或 URL。
+doclist.emptyFiltered: 没有匹配的文档
+doclist.emptyFilteredHint: 调整状态或文件夹筛选后重试。
+doclist.selectHint: 选择一篇文档查看大纲与分块。
+doclist.columns.doc: 文档
+doclist.columns.status: 状态
+doclist.columns.chunks: 分块数
+doclist.columns.chars: 字符数
+doclist.columns.updated: 更新时间
+doclist.columns.actions: 操作
+doclist.actions.view: 查看
+doclist.chunks: '{count} 分块'
+doclist.chars: '{count} 字符'
+doclist.updated: '更新于 {time}'
+folders.title: 文件夹
+folders.all: 全部文档
+folders.select: 选择文件夹
+folders.expand: 展开文件夹
+folders.collapse: 折叠文件夹
+folders.breadcrumb: 文件夹路径
+folders.resize: 调整文件夹栏宽度
+folders.resizeHint: 拖动调整文件夹栏宽度，双击重置
+pagination.label: 分页
+pagination.prev: 上一页
+pagination.next: 下一页
+pagination.pageNumber: '第 {page} 页'
+pagination.perPage: 每页
+pagination.perPageOption: '{count} 篇'
+status.completed: 已完成
+status.pending: 待处理
+status.processing: 处理中
+status.failed: 失败
+status.pending_transcribe: 待转写
+statusHint.completed: 已完成解析并建立索引，可正常检索；向量可能仍在后台补齐。
+statusHint.pending: 已入库，等待解析与建立索引（懒索引小库或排队中）。
+statusHint.processing: 正在解析、分块并建立索引。
+statusHint.failed: 解析或索引失败，可查看错误后重试或重新解析。
+statusHint.pending_transcribe: 图片、扫描件或音频，等待视觉识别 / 语音转写，暂不可检索。
+kind.text: 文本
+kind.image: 图片
+kind.pdf: PDF
+kind.audio: 音频
+viewer.back: 返回文档列表
+viewer.toc: 大纲
+viewer.chunks: 分块
+viewer.noToc: 暂无标题大纲
+viewer.noChunks: 尚未生成分块
+viewer.noChunksHint: 完成解析后会在此展示内容。
+viewer.context: 上下文前缀
+viewer.pages: '第 {count} 页'
+viewer.readingView: 阅读
+viewer.chunkView: 分块
+viewer.viewToggle: 阅读与分块视图切换
+viewer.reparseHint: 从原文件重新提取文本并重建分块
+viewer.reparseNoStorage: 原文件未存档，仅保留已提取文本
+viewer.reparsing: 解析中…
+viewer.retryHint: 重新解析失败文档
+viewer.editHint: 编辑文档内容
+viewer.editing: 编辑文档
+viewer.titleField: 标题
+viewer.contentField: 正文（Markdown）
+viewer.titleRequired: 标题不能为空
+viewer.contentRequired: 正文不能为空
+viewer.unsavedConfirm: 当前有未保存的修改，确定放弃吗？
+viewer.resizeHint: 拖动调整正文宽度，双击重置
+viewer.readerWidth: 正文宽度
+reader.toc: 大纲
+reader.showToc: 展开大纲
+reader.pinToc: 钉住大纲
+reader.unpinToc: 取消钉住大纲
+viewer.deleteHint: 删除该文档
+viewer.error: 加载文档失败
+viewer.imageMissing: 图片缺失
+viewer.attachmentMissing: '未找到附件：{name}'
+pdf.viewToggle: PDF 视图切换
+pdf.originalView: 原版 PDF
+pdf.parsedView: 解析文本
+pdf.chunksView: 分块
+pdf.frameTitle: '原版 PDF：{title}'
+pdf.loading: 正在加载原版 PDF…
+pdf.missingNotice: 原文件不可用，已切换到解析文本。
+pdf.loadFailedNotice: 无法加载原版 PDF，已切换到解析文本。
+pdf.retryOriginal: 重试原版 PDF
+pdf.download: 下载原文件
+pdf.downloading: 下载中…
+pdf.downloadFailed: '下载原文件失败：{message}'
+pdf.openInNewTab: 新标签打开
+pdf.opening: 正在打开…
+pdf.openFailed: '打开原文件失败：{message}'
+pdf.popupBlocked: 新标签被浏览器拦截，请允许弹窗后重试。
+pdf.visionReparse: '用视觉重新解析（@vision）'
+pdf.visionReparsing: 视觉解析中…
+pdf.visionStarting: 正在提交视觉重新解析…
+pdf.visionQueued: 视觉重新解析排队中
+pdf.visionRunning: 视觉重新解析中
+pdf.visionPercent: '{percent}%'
+pdf.visionProgressCount: '第 {current}/{total} 页'
+pdf.visionCompleted: 视觉重新解析完成，已刷新解析文本。
+pdf.visionFailed: 视觉重新解析失败
+pdf.visionCancelled: 视觉重新解析已取消
+pdf.visionPermissionDenied: 需要管理员权限（level 4 且可管理该知识库）
+pdf.notFound: 文档不存在或原文件不可用
+pdf.dismiss: 关闭提示
+multimodal.imageTitle: 图片信息
+multimodal.imageHint: 编辑描述、OCR 文字与标签后保存，内容会参与检索。
+multimodal.assetsTitle: 配图说明
+multimodal.assetsHint: 编辑或识别内联配图，说明会融入所属段落的检索索引。
+multimodal.assetsSummary: '本文包含 {count} 张配图 · 展开查看/编辑'
+multimodal.assetsSummaryExpanded: '本文包含 {count} 张配图 · 收起'
+multimodal.audioTitle: 音频转写
+multimodal.audioHint: 播放音频并编辑转写稿、摘要与标签后保存，内容会参与检索。
+multimodal.description: 画面描述
+multimodal.descriptionPlaceholder: 描述画面主体、场景与细节…
+multimodal.ocrText: OCR 文字
+multimodal.ocrTextPlaceholder: 图中识别到的文字（可选）…
+multimodal.tags: 标签
+multimodal.tagsPlaceholder: 用逗号分隔标签（可选）
+multimodal.transcript: 转写正文
+multimodal.transcriptPlaceholder: 输入或粘贴语音转写内容…
+multimodal.summary: 一句话摘要
+multimodal.summaryPlaceholder: 语音内容摘要（可选）
+multimodal.recognize: 识别图片
+multimodal.reRecognize: 重新识别
+multimodal.recognizing: 识别中…
+multimodal.transcribe: 转写语音
+multimodal.reTranscribe: 重新转写
+multimodal.transcribing: 转写中…
+multimodal.saved: 已保存
+multimodal.permissionDenied: 需要管理员权限
+multimodal.pending: 已加入识别/转写队列，完成后点击刷新查看结果。
+multimodal.noDescription: 尚未识别，可点击「识别图片」或手动填写后保存。
+multimodal.audioPending: 暂无转写稿，可点击「转写语音」或手动填写后保存。
+multimodal.originalMissing: 原图未归档，无原图可显示；仍可编辑图片信息。
+multimodal.originalMissingShort: 原图未归档，仍可编辑图片信息。
+multimodal.audioMissing: 原音频未归档或无法读取；仍可编辑转写稿。
+multimodal.audioLoading: 音频加载中…
+multimodal.audioUnsupported: 当前浏览器不支持音频播放。
+multimodal.audioPlayerLabel: '音频播放：{title}'
+multimodal.lastError: 最近错误
+multimodal.status.done: 已完成
+multimodal.status.pending: 待转写
+multimodal.status.failed: 失败
+multimodal.status.none: 待转写
+multimodal.status.untranscribed: 待按需转写
+multimodal.status.describedNoBlob: 已描述（无原图）
+multimodal.status.noBlob: 无原图
+multimodal.statusHint.done: 已完成识别或转写，内容已进入检索索引。
+multimodal.statusHint.pending: 已加入后台队列，等待模型识别或转写。
+multimodal.statusHint.failed: 识别或转写失败，查看错误后可重试。
+multimodal.statusHint.none: 尚未识别或转写，可手动填写后保存，或点击按钮触发。
+multimodal.statusHint.untranscribed: 尚无文字描述；已按多模态索引，可按需触发识别或转写，也可手动填写。
+multimodal.statusHint.describedNoBlob: 已有文字描述，但原图未归档，无法重新识别。
+multimodal.statusHint.noBlob: 原图未归档且尚无描述，可展开后手动填写保存。
+multimodal.source.agent: Agent 写入
+multimodal.source.vision: 视觉识别
+multimodal.source.manual: 手动编辑
+multimodal.source.listen: 语音转写
+md.meta.title: 标题
+md.meta.source: 来源
+md.meta.created: 创建时间
+md.meta.tags: 标签
+md.meta.date: 日期
+md.meta.aliases: 别名
+md.frontmatter: 文档属性
+md.callout.note: 注意
+md.callout.tip: 提示
+md.callout.info: 信息
+md.callout.warning: 警告
+md.callout.caution: 小心
+md.callout.important: 重要
+md.callout.danger: 危险
+md.callout.example: 示例
+md.callout.quote: 引用
+md.callout.todo: 待办
+globalSearch.open: 搜索知识库
+globalSearch.label: 搜索
+globalSearch.title: 全局搜索
+globalSearch.description: 搜索所有可读知识库中的文档
+globalSearch.placeholder: 输入关键词搜索知识库…
+globalSearch.hint: 输入关键词，搜索全部可读知识库。
+globalSearch.searching: 正在搜索…
+globalSearch.empty: 未找到匹配的文档
+globalSearch.emptyHint: 换个关键词再试。
+globalSearch.noKb: 暂无可搜索的知识库
+globalSearch.failed: '搜索失败：{message}'
+globalSearch.devScore: '得分 {score}'
+settings.devMode: 开发者模式
+settings.devModeHint: 开启后显示检索诊断、分块视图与运维操作。
+settings.colorway: 文档配色
+settings.colorwayHint: 为文档中的链接、标签、引用、表格与代码选择配色方案。
+colorway.default: 默认 · 多彩
+colorway.indigo: 青黛
+colorway.teal: 青岚
+colorway.violet: 紫藤
+colorway.amber: 琥珀
+colorway.rose: 绯樱
+settings.summaryTitle: 模型与检索服务
+settings.embedding: Embedding 模型
+settings.rerank: Rerank 模型
+settings.vectorBackend: 向量后端
+settings.vectorTitle: 向量索引策略
+settings.vectorAutoEnabled: 自动建立向量索引
+settings.vectorAutoHint: 达到阈值后自动建立向量索引；关闭后仅建立词法索引。
+settings.vectorDocsThreshold: 文档数阈值
+settings.vectorDocsThresholdHint: 默认 50，0 表示不限
+settings.vectorCharsThreshold: 字符数阈值
+settings.vectorCharsThresholdHint: 默认 200000，0 表示不限
+settings.vectorLazyHint: 低于阈值的小库仍自动建立词法索引，即存即搜且零 Embedding 消耗。
+settings.vectorApplyHint: 修改后保存立即生效并持久化。
+settings.visionTitle: 多模态识别（@vision / @listen）
+settings.visionAutoOnUpload: 上传图片时自动识别
+settings.visionAutoOnUploadHint: 新增图片文档时使用视觉模型自动转写为可检索文本。
+settings.pdfVisionEnabled: PDF 页面视觉识别
+settings.pdfVisionEnabledHint: 对扫描型 PDF 按页面调用视觉模型识别文字。
+settings.pdfVisionMaxPages: PDF 视觉最大页数
+settings.pdfVisionMaxPagesHint: 1 到 200，默认 20
+settings.audioListenEnabled: 音频自动转写
+settings.audioListenEnabledHint: 新增音频文档时调用听觉模型转写为文本。
+settings.audioMaxMb: 音频大小上限（MB）
+settings.audioMaxMbHint: 1 到 500，默认 25
+settings.visionModel: 视觉模型
+settings.listenModel: 听觉模型
+settings.modelRoleHint: 留空或填写 @角色 时由框架按角色自动解析。
+settings.visionModelPlaceholder: '@vision（留空跟随框架角色默认）'
+settings.listenModelPlaceholder: '@listen（留空跟随框架角色默认）'
+settings.save: 保存设置
+settings.saving: 保存中…
+settings.saved: 设置已保存并立即生效
+settings.resetDefaults: 恢复默认
+settings.resetting: 恢复中…
+settings.resetDone: 已恢复默认设置
+settings.loadFailed: '加载设置失败：{message}'
+settings.saveFailed: '保存失败：{message}'
+settings.resetFailed: '恢复默认失败：{message}'
+settings.permissionDenied: 需要管理员权限
+settings.invalidThreshold: 阈值必须是大于等于 0 的整数
+settings.invalidPdfPages: PDF 视觉页数必须是 1 到 200 的整数
+settings.invalidAudioMaxMb: 音频大小上限必须是 1 到 500 的整数
+engine.title: 引擎状态
+engine.heroReady: 引擎配置已读取
+engine.heroDegraded: 未配置 Embedding，仅关键词检索
+engine.heroChip: '向量后端：{vector}'
+engine.kpi.vectorBackend: 向量后端
+engine.kpi.embeddingDim: Embedding 维度
+engine.kpi.dimValue: '{dim} 维'
+engine.kpi.worker: 解析并发
+engine.kpi.threshold: 懒索引阈值
+engine.kpi.thresholdValue: '{docs} 篇 / {chars} 字符'
+engine.embeddingTitle: Embedding 模型
+engine.embeddingModelLabel: 模型地址
+engine.roleAuto: 框架角色自动解析
+engine.roleExplicit: 显式模型地址
+engine.roleUnset: 未配置
+engine.embeddingAutoHint: '地址以 @ 开头时由框架按角色自动解析；不可用时检索降级为关键词并提示原因。'
+engine.embeddingExplicitHint: '直接使用显式模型地址；支持按知识库覆盖，调用失败时检索降级为关键词。'
+engine.embeddingUnsetHint: '未配置 Embedding 模型，检索将仅使用关键词 BM25。'
+engine.rerankTitle: Rerank 模型
+engine.rerankModelLabel: 模型地址
+engine.rerankSwitch: 开关
+engine.rerankCircuit: 熔断保护
+engine.rerankCircuitLabel: 自动熔断 · 失败降级 RRF
+engine.rerankCircuitHint: '后端未上报实时熔断快照；调用超时或不可用时自动熔断，并回退 RRF 排序结果。'
+engine.retrievalTitle: 检索参数
+engine.exactConfigured: 配置开关
+engine.exactHint: '向量后端上报精确检索状态；未上报时按配置显示为已请求精确检索。'
+engine.noVectorBackend: 未接入向量服务
+engine.thresholdTitle: 懒索引与迁移
+engine.thresholdLabel: 自动建索引阈值
+engine.kbsTitle: 各知识库状态
+engine.openKb: 打开
+engine.threshold: 自动索引条件
+engine.thresholdValue: '文档超过 {docs} 篇或字符数超过 {chars} 个时自动建立索引'
+engine.exact: 向量检索模式
+engine.exactOn: 精确检索
+engine.exactOff: 近似检索
+engine.exactRequested: 已请求精确检索
+engine.exactUnverified: 未上报
+engine.exactValue: '{state}（配置：{configured}）'
+engine.toolPrefix: 工具前缀
+engine.embedding: Embedding 模型
+engine.embeddingValue: '{model}（{dim} 维）'
+engine.unset: 未配置（仅关键词检索）
+engine.vectorBackend: 向量后端
+engine.rerank: 可选重排
+engine.rerankValue: '{model}（{state}）'
+engine.enabled: 已开启
+engine.disabled: 已关闭
+engine.worker: 解析并发
+engine.migration: 旧版迁移
+engine.migrationValue: 现有文档与向量可直接迁移复用
+engine.available: 可用
+engine.unavailable: 不可用
+engine.progress.docs: 文档阈值进度
+engine.progress.chars: 字符阈值进度
+ingest.title: 新增
+ingest.description: 拖入文件自动新增，或粘贴文本、添加链接。
+ingest.tab.text: 粘贴文本
+ingest.tab.file: 文件
+ingest.tab.url: 添加链接
+ingest.dropTitle: 拖拽文件到此处上传
+ingest.dropHint: '或点击选择文件 · 支持 .zip 批量导入 · 单批最多 {max} 个 · 单文件不超过 {mb} MB'
+ingest.batchLimit: '单批最多 {max} 个文件，超出部分已忽略。'
+ingest.fileTooLarge: '超过单文件上限 {max} MB'
+ingest.otherOptions: 也可以
+ingest.backToFiles: 返回文件上传
+ingest.status.queued: 等待中
+ingest.status.uploading: 上传中
+ingest.status.done: 已完成
+ingest.status.failed: 失败
+ingest.statusHint.queued: 排队等待上传与入库
+ingest.statusHint.uploading: 正在上传并解析
+ingest.statusHint.done: 已完成入库，进入索引流程
+ingest.statusHint.failed: 上传或入库失败
+ingest.parseFailed: 解析失败
+ingest.uploading: 上传中…
+ingest.titleField: 标题
+ingest.contentField: 文本内容
+ingest.contentPlaceholder: 粘贴要长期保存的内容…
+ingest.urlField: URL
+ingest.urlPlaceholder: https://example.com/page
+ingest.docDate: 文档日期（YYYY-MM-DD，可选）
+ingest.effectiveFrom: 生效开始（YYYY-MM-DD，可选）
+ingest.effectiveUntil: 生效结束（YYYY-MM-DD，不含，可选）
+ingest.submit: 新增
+ingest.submitting: 新增中…
+ingest.done: '已新增：{title}'
+ingest.duplicate: '内容重复：{title}'
+ingest.required: 请填写必填字段
+ingest.zipImporting: 正在导入压缩包…
+ingest.zipSummary: '成功导入 {imported} 篇 / 更新 {updated} 篇 / 重复 {duplicate} 篇 / 跳过 {skipped} 篇 / 失败 {failed} 篇'
+ingest.zipReasons: 跳过 / 失败明细
+ingest.zipReasonUnknown: 未提供原因
+ingest.zipMore: '另有 {count} 条未显示'
+confirm.deleteTitle: 删除文档
+confirm.deleteBody: '将永久删除「{title}」及其分块、索引与相关资源。'
+confirm.rebuildTitle: 重建索引
+confirm.rebuildBody: '将重建「{name}」的检索索引。'
+toast.deleted: 已删除文档
+toast.reparsed: '已重新解析（{count} 个分块）'
+toast.saved: 已保存文档
+toast.ingested: 入库完成
+common.loading: 加载中…
+common.error: 出错了
+common.none: 无
+common.unknown: 未知
+jobs.kind.rebuild_index: 重建索引
+jobs.kind.rebuild_vectors: 重建向量
+jobs.kind.transcribe: 识别 / 转写
+jobs.status.queued: 排队中
+jobs.status.running: 进行中
+jobs.status.completed: 已完成
+jobs.status.failed: 失败
+jobs.status.cancelled: 已取消
+jobs.starting: 正在创建任务…
+jobs.cancelling: 取消中…
+jobs.cancel: 取消任务
+jobs.dismiss: 关闭
+jobs.progressCount: '{current} / {total}'
+jobs.progressPercent: '{percent}%'
+jobs.completed.rebuild_index: 索引重建完成
+jobs.completed.rebuild_vectors: 向量重建完成
+jobs.completed.transcribe: 识别 / 转写完成
+jobs.cancelled: 任务已取消
+jobs.failed: 任务失败
+jobs.cancelFailed: 取消失败，请重试
+jobs.pollError: 进度刷新暂时失败，正在重试…
+errors.permissionDenied: 没有权限执行该操作
+errors.unauthorized: 登录状态已失效，请重新登录后再试
+errors.encrypted: 文件已加密，请解密后再上传
+errors.unsupportedArchive: 不支持 .rar / .7z 或未知二进制文件，请先解压或转换为 PDF、Office 或文本格式
+errors.zipTooLarge: 压缩包过大、条目过多或解压后体积超限，请拆分压缩包后重试
+errors.zipInvalid: 压缩包已损坏或使用了不支持的压缩方式，请重新打包后重试
+errors.parseFailed: 文件解析超时或已损坏，请检查文件后重试
+errors.fileTooLarge: 文件过大，超出允许的大小上限，请压缩或拆分后重试
+errors.emptyFile: 文件内容为空，请检查后重试
+errors.unsupportedType: 不支持该文件类型，请转换为 PDF、Office 或文本格式后再上传
+errors.noText: 未能从文件中提取到文本，请确认不是纯图片或扫描件，或先进行 OCR 识别
+errors.sourceMissing: 原文件已缺失，请重新上传该文档
+kbProps.createTitle: 新建知识库
+kbProps.editTitle: 知识库属性
+kbProps.createHint: 填写名称与简介即可创建，创建后可立即新增文档。
+kbProps.editHint: 修改知识库名称与简介。
+kbProps.name: 名称
+kbProps.namePlaceholder: 给知识库起个名字
+kbProps.description: 描述
+kbProps.descriptionPlaceholder: 这个知识库用来记录什么？（可选）
+kbProps.embeddingModel: Embedding 模型
+kbProps.embeddingModelPlaceholder: 留空使用默认模型
+kbProps.embeddingDim: Embedding 维度
+kbProps.embeddingDimPlaceholder: 默认维度
+kbProps.nameRequired: 请填写知识库名称
+kbProps.invalidDim: 维度必须是正整数
+kbProps.create: 创建
+kbProps.save: 保存
+kbProps.saving: 保存中…
+kbProps.created: 知识库已创建
+kbProps.updated: 知识库已更新
+kbProps.delete: 删除知识库
+kbProps.deleteConfirm: '确认删除空知识库「{name}」？此操作不可恢复。'
+kbProps.confirmDelete: 确认删除
+kbProps.deleting: 删除中…
+kbProps.deleted: 知识库已删除
+rules.title: 权限
+rules.hint: 规则自上而下匹配，保存后三处运行时立即生效，无需重启。
+rules.systemOwnerTitle: '主人 · 系统默认规则'
+rules.systemBadge: 系统默认
+rules.systemOwnerDesc: '权限等级 5 的主人在 WebUI、私聊与群聊中默认拥有全部知识库的读取、写入与管理权限，不受下方规则限制；下方规则用于约束其他用户，可精确到群聊、平台、用户与最低等级。'
+rules.add: 新建规则
+rules.save: 保存生效
+rules.saving: 保存中…
+rules.emptyTitle: 当前没有路由规则
+rules.emptyWarning: 保存空规则后，仅 level 5 管理员保留完全访问；其他角色默认仅可读公开知识库，且不可写、不可管理。请确认不会把自己锁在外面。
+rules.emptyConfirm: 当前规则为空，保存后仅 level 5 管理员保留完全访问。确定保存？
+rules.deleteConfirm: '确认删除规则「{id}」？'
+rules.edit: 编辑
+rules.moveUp: 上移
+rules.moveDown: 下移
+rules.owner: 配置所有者规则
+rules.match: 匹配
+rules.match.all: 匹配全部
+rules.defaultKb: 默认知识库
+rules.defaultKbPlaceholder: 留空使用全局默认知识库
+rules.readableKbs: 可读
+rules.writableKbs: 可写
+rules.manageableKbs: 可管理
+rules.createTitle: 新建路由规则
+rules.editTitle: 编辑路由规则
+rules.editorHint: 能选的都从候选里选；平台、群、用户也支持手动输入兜底。匹配越具体越优先，同分时后面的规则覆盖前面的规则。
+rules.scene: 会话场景
+rules.scene.all: 全部
+rules.scene.direct: 私聊
+rules.scene.group: 群聊
+rules.platform: 平台
+rules.platform.any: 不限
+rules.platform.manual: 其他平台（手动输入）
+rules.platform.manualPlaceholder: 输入平台名，例如 onebot
+rules.minLevel: 最低权限等级
+rules.level.any: 不限
+rules.level.0: 0 · 访客
+rules.level.1: 1 · 普通用户
+rules.level.2: 2 · 成员
+rules.level.3: 3 · 群管
+rules.level.4: 4 · 管理员
+rules.level.5: 5 · 主人
+rules.guildId: 群号
+rules.guild.pickerPlaceholder: 不限；搜索群名或直接输入群 ID
+rules.guild.pickerEmpty: 暂无可用群，可直接输入群 ID
+rules.userId: 用户 ID
+rules.user.pickerPlaceholder: 不限；搜索昵称或直接输入用户 ID
+rules.user.pickerEmpty: 暂无可用用户，可直接输入用户 ID
+rules.wildcard: 全部（*）
+rules.applyCreate: 添加到列表
+rules.applyEdit: 更新规则
+rules.saved: 规则已保存并即时生效
+rules.dirtyHint: 有未保存的更改，点击「保存生效」后才会写入。
+settings.eg2Title: EG2 多模态嵌入服务
+settings.eg2Enabled: 启用 EG2 多模态检索
+settings.eg2EnabledHint: 开启后使用外部 EG2 节点进行文本与多模态向量检索；启用前需确认现有知识库迁移。
+settings.eg2TextUrl: 文本节点地址（Node A）
+settings.eg2TextUrlPlaceholder: http://127.0.0.1:18089
+settings.eg2TextUrlHint: 负责文本与查询向量嵌入；留空恢复默认地址。
+settings.eg2MultimodalUrl: 多模态节点地址（Node B）
+settings.eg2MultimodalUrlPlaceholder: http://127.0.0.1:18099
+settings.eg2MultimodalUrlHint: 负责图片、音频与直接多模态索引；留空恢复默认地址。
+settings.eg2ApiKey: API Key
+settings.eg2ApiKeyPlaceholder: 输入新的 API Key（留空保持不变）
+settings.eg2.apiKeyConfigured: API Key 已配置
+settings.eg2.apiKeyUnconfigured: API Key 未配置
+settings.eg2.apiKeyWillClear: 保存后将清除已配置的 Key
+settings.eg2.apiKeyClear: 清除已配置的 Key
+settings.eg2.apiKeyKeep: 取消清除
+settings.eg2MultimodalDistanceThreshold: 多模态距离阈值
+settings.eg2MultimodalDistanceThresholdHint: 0 到 1，步进 0.05，默认 0.35
+settings.eg2MultimodalMaxSlots: 多模态保留槽位
+settings.eg2MultimodalMaxSlotsHint: 1 到 10 的整数，默认 3
+settings.eg2DirectMultimodalIndex: 直接多模态索引
+settings.eg2DirectMultimodalIndexHint: 图片与音频直接写入多模态向量索引，无需等待转写文本。
+settings.eg2FallbackTranscribeOnOffline: 多模态节点离线时降级转写
+settings.eg2FallbackTranscribeOnOfflineHint: 检索节点不可用时先转写查询媒体，再按文本检索。
+settings.eg2PreferLocalForQuery: 查询优先使用本地文本
+settings.eg2PreferLocalForQueryHint: 查询同时包含文字与媒体时优先采用本地文本向量。
+settings.eg2.statusTitle: 节点状态与队列
+settings.eg2.probe: 探测
+settings.eg2.probing: 探测中…
+settings.eg2.statusFailed: '状态获取失败：{message}'
+settings.eg2.nodeA: Node A · 文本/查询
+settings.eg2.nodeAHint: 负责文本与查询向量嵌入。
+settings.eg2.nodeB: Node B · 多模态/文档
+settings.eg2.nodeBHint: 负责图片、音频与直接多模态索引。
+settings.eg2.state.online: 在线
+settings.eg2.state.offline: 离线
+settings.eg2.state.unknown: 未知
+settings.eg2.latency: 延迟
+settings.eg2.latencyMs: '{value} ms'
+settings.eg2.checkedAt: 最近探测
+settings.eg2.cooldown: '冷却中：剩余 {seconds} 秒（至 {time}）'
+settings.eg2.pendingTitle: 多模态队列
+settings.eg2.pending.active: 活跃
+settings.eg2.pending.queued: 排队
+settings.eg2.pending.pendingDocs: 待处理文档
+settings.eg2.pending.recoverQueued: 恢复排队
+settings.eg2.yes: 是
+settings.eg2.no: 否
+settings.eg2.apiKeyState: API Key
+settings.eg2.confirmTitle: 确认启用 EG2 多模态能力
+settings.eg2.confirmBody: '启用后，已有知识库需在开发者模式中更新模型并重建向量索引，否则仍会使用旧向量。确认继续？'
+settings.eg2.confirmField.eg2Enabled: 启用 EG2 多模态检索
+settings.eg2.confirmField.eg2DirectMultimodalIndex: 启用直接多模态索引
+settings.invalidEg2Threshold: 多模态距离阈值必须是 0 到 1 之间的数字
+settings.invalidEg2Slots: 多模态保留槽位必须是 1 到 10 的整数
+settings.invalidEg2Url: 节点地址必须是有效的 http/https URL，或留空恢复默认
+settings.appearanceTitle: 外观与阅读
+settings.appearanceImmediate: 配色即时生效并保存在当前浏览器，无需保存设置。
+settings.vectorModeTitle: 向量与检索模式
+settings.engineModeLabel: 向量引擎模式
+settings.mode.framework: 标准模式（跟随框架 @embed）
+settings.mode.frameworkHint: 使用框架的 @embed 模型，生态共享、配置简单。
+settings.mode.eg2: 全模态增强模式（推荐 · EG2）
+settings.mode.eg2Hint: 本地 EG2 740M 同时覆盖文本与多模态，离线可用、无 API 费用。
+settings.live.framework: '当前向量引擎：框架 @embed（{model}）'
+settings.live.eg2: '当前向量引擎：EG2 全模态（{topology}）'
+settings.live.aligned: 已与框架 @embed 对齐
+settings.live.unaligned: 尚未与框架 @embed 对齐
+settings.live.frameworkModel: '框架 Embedding 模型：{model}'
+settings.upgrade.title: 升级全模态本地向量引擎（EG2）
+settings.upgrade.hint: 单节点满血即可同时处理文本、图片与音频向量，无需额外 API 调用。
+settings.upgrade.action: 部署指南
+settings.eg2Guide: 部署指南
+settings.topologyTitle: 节点拓扑
+settings.topology.single: 单节点满血（740M，推荐）
+settings.topology.singleShort: 单节点
+settings.topology.singleHint: 一个地址同时承担文本与多模态向量。
+settings.topology.dual: 双节点协同
+settings.topology.dualShort: 双节点
+settings.topology.dualHint: 文本与多模态分别部署，按需扩展负载。
+settings.eg2NodeUrlSingle: 节点地址（文本与多模态共用）
+settings.eg2NodeUrlSingleHint: 单节点满血同时负责文本与多模态嵌入；留空恢复默认地址。
+settings.eg2ApiKeyReplacePlaceholder: 输入新的 API Key 以替换（留空保持不变）
+settings.eg2.apiKeyConfiguredMasked: API Key 已配置（已脱敏）
+settings.eg2.apiKeyHelper: 留空表示不修改已配置的 Key；切换清除后保存会发送空值清除 Key。
+settings.eg2.test: 测试连接
+settings.eg2.testing: 测试中…
+settings.eg2.testHint: 使用当前表单中尚未保存的地址与 Key 测试连接，不会回显 Key。
+settings.eg2.testFailed: '测试失败：{message}'
+settings.eg2.test.ok: 连接测试通过
+settings.eg2.test.failed: 连接测试未通过
+settings.eg2.test.dimension: '{dim} 维'
+settings.eg2.test.role.single: 单节点
+settings.eg2.test.role.text: 文本节点
+settings.eg2.test.role.multimodal: 多模态节点
+settings.eg2.singleNode: 单节点 · 文本与多模态
+settings.eg2.singleNodeHint: 同时负责文本、图片与音频向量嵌入。
+settings.eg2.advancedSummary: 阈值、槽位与降级策略
+settings.advanced: 高级参数
+settings.sync.title: 对齐框架 @embed
+settings.sync.hint: 让框架的 Embedding 模型指向 EG2，使生态能力与知识库共享同一向量空间。
+settings.sync.dirtyHint: 请先保存更改，再同步到框架 @embed。
+settings.sync.button: 同步框架 @embed
+settings.sync.syncing: 同步中…
+settings.sync.confirmTitle: 同步框架 @embed 到 EG2？（使用已保存设置）
+settings.sync.confirmBody: 同步使用已保存的设置，会修改框架全局 Embedding 模型，覆盖所有依赖 @embed 的插件（含 ChatLuna 记忆插件 chatluna-memory-hybrid），请确认影响范围后再继续。
+settings.sync.impact.ecosystem: 生态共享收益：ChatLuna 记忆插件（chatluna-memory-hybrid）及其他使用 @embed 的插件会同步切到本地免费的 768 维 EG2，共享同一向量空间。
+settings.sync.impact.memory: 内存影响：EG2 本地节点会常驻显存/内存；若记忆插件等单独写死了旧的 embeddingModel，请同步检查其配置。
+settings.sync.impact.rebuild: 已有知识库需重建向量：旧向量不会自动转换，可在开发者模式的各知识库状态中一键重建。
+settings.sync.confirm: 确认同步
+settings.sync.failed: '同步失败：{message}'
+settings.sync.done: '已同步：{model}（原：{previous}）'
+settings.sync.notSynced: '同步未完成：{reason}'
+settings.sync.unsupported: '当前离线框架不支持自动同步：{reason}'
+settings.sync.manualGuide: '请手动将框架 Embedding 模型设为 {model}，然后刷新本页。'
+settings.sync.noReason: 未提供原因
+settings.vectorAutoSection: 小库自动向量阈值
+settings.vectorAutoSummaryOn: '已开启 · {docs} 篇 / {chars} 字符'
+settings.vectorAutoSummaryOff: 已关闭（仅词法索引）
+settings.vectorAutoEg2Tip: 本地引擎无 API 费用，可一键设为 0 让所有知识库即刻享有语义检索。
+settings.vectorAutoEnableAll: 一键全部启用
+settings.processingTitle: 图片、PDF 与音频处理策略
+settings.processing.hint: 这些开关仅影响新入库的图片、PDF 与音频文档。
+settings.ingestStrategyLabel: 入库处理策略
+settings.ingest.vectorFirst: 省流优先（推荐）
+settings.ingest.vectorFirstHint: 入库只写入多模态向量；查看详情、检索需要或节点离线时才按需调用 @vision / @listen 转写。
+settings.ingest.transcribeBoth: 精读优先
+settings.ingest.transcribeBothHint: 入库时写入多模态向量，并自动调用 @vision / @listen 生成文本；检索更完整，但会持续消耗模型配额。
+settings.ingest.note: 该策略决定新入库图片、PDF 与音频是否自动精读；已有文档不受影响。
+settings.devModelTitle: 模型覆盖（开发者）
+settings.devModelHint: 默认隐藏；仅开发者模式显示视觉与听觉模型覆盖。
+settings.unsavedLabel: 未保存的设置更改
+settings.unsavedChanges: 有未保存的设置更改
+settings.discard: 放弃
+settings.diagnosticsTitle: 引擎诊断
+settings.diag.activeEngine: 当前引擎
+settings.diag.engine.framework: 框架 @embed
+settings.diag.engine.eg2: EG2 全模态
+settings.diag.activeModel: 当前 Embedding 模型
+settings.diag.frameworkEmbed: 框架 Embedding 模型
+settings.diag.aligned: 框架对齐状态
+settings.kbStatus.title: 各知识库向量状态
+settings.kbStatus.compatible: 兼容当前引擎
+settings.kbStatus.compatibleEg2: '兼容当前引擎 · EG2 {dim} 维'
+settings.kbStatus.incompatible: 旧模型 · 需重建向量
+settings.kbStatus.effectiveModel: 生效模型
+settings.kbStatus.expectedModel: 期望模型
+settings.kbStatus.incompatibleHint: '点击「更新模型并重建向量」会先将 embeddingModel 更新为 {expected}，再启动向量重建任务。'
+settings.kbStatus.rebuild: 重建向量
+settings.kbStatus.rebuildWithFix: 更新模型并重建向量
+settings.kbStatus.rebuilding: 重建中…
+multimodalSearch.open: 多模态搜索
+multimodalSearch.title: 多模态搜索
+multimodalSearch.clear: 清空
+multimodalSearch.close: 关闭并返回文档列表
+multimodalSearch.modeLabel: 搜索方式
+multimodalSearch.mode.text: 文字
+multimodalSearch.mode.image: 图片
+multimodalSearch.mode.audio: 音频
+multimodalSearch.queryLabel: 搜索文字
+multimodalSearch.queryOptionalLabel: 补充描述（可选）
+multimodalSearch.placeholder.text: 输入关键词，例如：猫在窗台上晒太阳…
+multimodalSearch.placeholder.image: 描述想找的图片（可选）
+multimodalSearch.placeholder.audio: 描述想找的声音或内容（可选）
+multimodalSearch.imageFile: 选择图片
+multimodalSearch.audioFile: 选择音频
+multimodalSearch.imageFileHint: 支持 PNG/JPG/JPEG/WEBP/GIF，大小不超过 5 MB。
+multimodalSearch.audioFileHint: 支持 WAV/MP3/OGG/OPUS/MP4/M4A/FLAC/WEBM/AAC，大小不超过 10 MB。
+multimodalSearch.selectedFile: '已选择：{name}（{size}）'
+multimodalSearch.queryRequired: 请输入搜索文字
+multimodalSearch.fileRequired: 请选择要搜索的文件
+multimodalSearch.invalidFileType: 文件类型不受支持：图片支持 PNG/JPG/JPEG/WEBP/GIF，音频支持 WAV/MP3/OGG/OPUS/MP4/M4A/FLAC/WEBM/AAC
+multimodalSearch.emptyFile: 文件内容为空，请重新选择
+multimodalSearch.fileTooLarge: '文件过大，请控制在 {limit} MB 以内'
+multimodalSearch.readFailed: 读取文件失败，请重新选择
+multimodalSearch.reading: 读取文件…
+multimodalSearch.searching: 搜索中…
+multimodalSearch.submit: 搜索
+multimodalSearch.failed: '搜索失败：{message}'
+multimodalSearch.hint: 选择文字、图片或音频模式后开始搜索；结果可直接打开文档。
+multimodalSearch.empty: 未找到匹配的文档
+multimodalSearch.emptyHint: 换一种描述、图片或音频再试。
+multimodalSearch.thumbFailed: 缩略图加载失败
+multimodalSearch.audioUnavailable: 音频原文件不可用
+multimodalSearch.matchSource.lexical: 关键词
+multimodalSearch.matchSource.vector: 向量
+multimodalSearch.matchSource.hybrid: 混合
+multimodalSearch.matchSource.multimodal_vector: 多模态向量
+multimodalSearch.needsTranscribe: 待精读
+multimodalSearch.confidence.high: 高
+multimodalSearch.confidence.medium: 中
+multimodalSearch.confidence.low: 低
+multimodalSearch.confidenceLabel: 匹配置信度
+multimodalSearch.confidencePercent: '{percent}%'
+multimodalSearch.transcribe: 精读
+multimodalSearch.transcribeHint: 转写或识别该文档并加入文本索引
+multimodalSearch.transcribing: 加入转写中…
+multimodalSearch.transcribeQueued: 已加入队列
+multimodalSearch.transcribeFailed: 转写失败
+multimodalSearch.transcribeError: '精读失败：{message}'
+multimodalSearch.warning.nodeOffline: 多模态节点当前离线，已自动降级为文本检索；结果可能不完整。
+multimodalSearch.warning.visionFailed: 查询媒体识别失败，已尝试降级为文本检索。
+multimodalSearch.warning.unsupported: 当前知识库或配置不支持多模态检索，请检查 EG2 开关与索引。
+multimodalSearch.warning.textFallback: 多模态检索已降级为文本检索。
+multimodalSearch.warning.degraded: 向量检索已降级，当前结果仅包含可用的检索通道。
+onboarding.title: 接入 EG2 全模态向量引擎
+onboarding.description: 三步完成本地向量服务的安装、连通校验与启用；保存前不会修改任何设置。
+onboarding.stepsLabel: 接入步骤
+onboarding.step.device: 选择设备形态
+onboarding.step.commands: 安装与启动
+onboarding.step.connect: 校验并启用
+onboarding.device.heading: 选择适合你的部署形态
+onboarding.device.hint: 选择最接近你设备的方案，后续可随时调整。
+onboarding.device.recommended: 推荐
+onboarding.device.endpoint: '默认地址：{url}'
+onboarding.scenario.full.title: 满血单机版（740M）
+onboarding.scenario.full.desc: 一个地址同时处理文本、图片与音频向量，离线可用、无 API 费用；适合带独立显卡的主机。
+onboarding.scenario.light.title: 轻量纯文本版（270M · 167 MB）
+onboarding.scenario.light.desc: 适合无独显的轻量服务器或小主机，常驻内存约 315 MB；只生成文本向量，图片与音频由 @vision / @listen 转写。
+onboarding.scenario.dual.title: 双节点协同版（服务器 270M + 本地 740M）
+onboarding.scenario.dual.desc: 服务器上的 Node A（270M 文本节点）长期在线负责文本检索；本地的 Node B（740M）节点按需开机，负责多模态索引与向量重建。
+onboarding.network.label: 网络环境
+onboarding.network.mirror: 国内直连镜像
+onboarding.network.mirrorHint: hf-mirror + 清华 PyPI + GitHub 代理，不耗代理流量
+onboarding.network.direct: 海外直连
+onboarding.network.directHint: 使用 Hugging Face、PyPI 与 GitHub 官方源
+onboarding.os.label: 操作系统
+onboarding.os.windows: Windows
+onboarding.os.linux: Linux
+onboarding.commands.heading: 安装与启动命令
+onboarding.commands.hint: 按顺序复制到终端执行；如修改了端口，请同步修改下一步中的地址。
+onboarding.commands.nodeA: Node A · 轻量文本节点（Linux，270M）
+onboarding.commands.nodeB: Node B · 本地多模态节点（740M）
+onboarding.commands.copy: 复制
+onboarding.commands.copied: 已复制
+onboarding.commands.copyFailed: 复制失败，请手动选中命令复制
+onboarding.cmd.full.install: 1. 创建虚拟环境并安装 egemma2
+onboarding.cmd.full.model: 2. 下载 EmbeddingGemma 2 模型
+onboarding.cmd.full.start: 3. 启动 740M 服务
+onboarding.cmd.light.model: 1. 下载 270M 量化模型
+onboarding.cmd.light.llama: 2. 下载并解压 llama.cpp b13595
+onboarding.cmd.light.start: 3. 启动 270M 文本服务
+onboarding.cmd.full.cudaHint: 'CUDA 13.5 避坑：依赖已锁定 nvidia-cuda-nvrtc / nvidia-cublas >=13.0,<13.5；CUDA 13.5 生成的 PTX 在旧驱动上可能无法加载。'
+onboarding.cmd.full.bf16Hint: '--bf16 避坑：启动命令必须保留 --bf16，省略时部分显卡会输出 NaN 向量。'
+onboarding.cmd.full.windowsHint: Windows 请在 PowerShell 中执行以上命令。
+onboarding.cmd.full.linuxHint: Linux 命令使用 Bash，请确保当前目录可写以存放模型与虚拟环境。
+onboarding.cmd.light.linuxHint: Linux 命令使用 Ubuntu x64 Vulkan 版 llama.cpp b13595；其他发行版可能需要先安装 Vulkan 运行库。
+onboarding.cmd.light.windowsHint: 'Windows 需从 llama.cpp Releases（https://github.com/ggml-org/llama.cpp/releases/tag/b13595）下载 b13595 的 Windows x64 压缩包并解压，将 llama-server.exe 与同目录 DLL、模型放在同一目录；国内可给下载地址加 https://ghfast.top/ 前缀。'
+onboarding.cmd.light.proxyHint: '若 GitHub 代理不可用，可依次改用 https://gh-proxy.com/ 或 https://mirror.ghproxy.com/ 前缀。'
+onboarding.cmd.dual.nodeAHint: 'Node A 与 Node B 的监听地址都必须能从 ChatLuna 宿主访问；请只通过私有网络、内网或隧道暴露，禁止公网裸露。Node A 运行在 Linux 服务器上（默认端口 18089），必要时将 --host 改为服务器内网/Tailscale IP 或 0.0.0.0。'
+onboarding.cmd.dual.nodeBHint: 'Node B 启动时使用可达绑定地址 0.0.0.0:18099，但必须只通过私有网络、内网或隧道暴露，禁止公网裸露；启动前通过环境变量 EGEMMA2_API_KEY 设置密钥，不要写入命令行参数。第三步填写的 API Key 必须与 Node B 的 EGEMMA2_API_KEY 一致，Node A 与 Node B 的地址都必须能从 ChatLuna 宿主访问。'
+onboarding.connect.heading: 填入节点地址并校验
+onboarding.connect.hint: 请先启动服务，再填写 ChatLuna 宿主能够访问的实际监听地址。
+onboarding.url.single: 文本与多模态共用
+onboarding.url.singleHint: 单节点满血服务的地址，文本与多模态向量都发送到这里。
+onboarding.url.singleLightHint: 270M 节点只处理文本向量；图片与音频由 @vision / @listen 转写。
+onboarding.url.nodeA: Node A · 文本节点地址
+onboarding.url.nodeAPlaceholder: 'http://<Node A 可达地址>:18089'
+onboarding.url.nodeAHint: 负责文本与查询向量嵌入；请填写 ChatLuna 宿主可访问的私有地址。
+onboarding.url.nodeB: Node B · 多模态节点地址
+onboarding.url.nodeBPlaceholder: 'http://<Node B 内网/Tailscale 地址>:18099'
+onboarding.url.nodeBHint: 负责图片、音频与直接多模态索引；API Key 需与 Node B 的 EGEMMA2_API_KEY 一致，地址需从 ChatLuna 宿主可达。
+onboarding.url.invalid: 请输入有效的 http/https 地址
+onboarding.apiKey.label: API Key（可选）
+onboarding.apiKey.placeholderSaved: 已保存 Key（留空保持不变）
+onboarding.apiKey.placeholderEmpty: 未配置 Key，可留空
+onboarding.apiKey.hint: 留空表示沿用已保存的 Key；不会回显已保存的 Key。
+onboarding.test.action: 探测并校验维度
+onboarding.test.testing: 探测中…
+onboarding.test.passed: 连接通过，已确认 768 维向量
+onboarding.test.failed: 探测未通过
+onboarding.test.failedWithMessage: '探测失败：{message}'
+onboarding.test.dimensionMismatch: '返回维度为 {dim}，需要 768 维才能启用'
+onboarding.consent.label: 同时将 ChatLuna 框架全局 @embed 替换为该本地 EG2
+onboarding.consent.current: '当前框架 @embed：{model}'
+onboarding.consent.ecosystem: 勾选后，ChatLuna 记忆插件（chatluna-memory-hybrid）及其他使用 @embed 的插件都会共享本地免费的 768 维 EG2。
+onboarding.consent.rebuild: 旧向量与 EG2 不在同一向量空间，已有知识库需要逐个重建向量。
+onboarding.consent.unchecked: 不勾选时仅在 chatluna-kb-v3 内部启用 EG2，不会改动宿主全局 @embed。
+onboarding.save.action: 保存并启用
+onboarding.save.saving: 保存中…
+onboarding.save.syncing: 正在同步框架 @embed…
+onboarding.save.failed: '保存失败：{message}'
+onboarding.save.permissionDenied: 没有保存设置的权限
+onboarding.outcome.noSync: 已保存并启用 EG2，未修改框架全局 @embed。
+onboarding.outcome.noSyncHint: 之后可在设置页的 EG2 卡片中随时同步框架 @embed。
+onboarding.outcome.syncDone: '已保存并启用 EG2，框架 @embed 已切换到 {model}（原：{previous}）。'
+onboarding.outcome.syncUnsupported: '已保存并启用 EG2；当前框架不支持自动同步：{reason}'
+onboarding.outcome.syncManual: '请手动将框架 Embedding 模型设为 {model}，然后刷新本页。'
+onboarding.outcome.syncNotSynced: '已保存并启用 EG2；同步框架 @embed 未完成：{reason}'
+onboarding.outcome.syncError: '知识库设置已保存并启用 EG2，但同步框架 @embed 失败：{message}。可稍后在设置页重试。'
+onboarding.overview.checking: 正在检查各知识库向量状态…
+onboarding.overview.clean: 已刷新各知识库向量状态，无需重建。
+onboarding.overview.failed: 无法刷新各知识库向量状态，请到开发者模式检查是否需要重建。
+onboarding.rebuild.title: '有 {count} 个知识库仍使用旧向量模型'
+onboarding.rebuild.body: 这些知识库的旧向量与 EG2 不兼容，需要分别重建一次向量才能使用新引擎；不会自动覆盖旧向量。
+onboarding.rebuild.later: 稍后处理
+onboarding.rebuild.go: 前往重建向量
+onboarding.done: 完成
+onboarding.back: 上一步
+onboarding.next: 下一步
+onboarding.nextToConnect: 下一步：配置并测试
+onboarding.stayStandard: 留在标准模式（跟随框架 @embed）

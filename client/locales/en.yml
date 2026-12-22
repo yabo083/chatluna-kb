@@ -1,0 +1,828 @@
+title: Knowledge Base
+tabs.knowledge: Knowledge Bases
+tabs.settings: Settings
+tabs.permissions: Permissions
+stats.docs: Documents
+stats.chunks: Chunks
+stats.vectors: Vectors
+stats.chars: Characters
+stats.pending: Pending
+stats.processing: Processing
+stats.failed: Failed
+stats.pendingTranscribe: Pending transcribe
+stats.completed: Completed
+list.searchPlaceholder: Search knowledge bases by name or description
+list.sortLabel: Sort knowledge bases
+list.sort.default: Default order
+list.sort.name: By name
+list.sort.docs: By documents
+list.sort.chunks: By chunks
+list.viewToggle: Switch knowledge base view
+list.viewCard: Cards
+list.viewList: List
+list.open: Open
+list.create: New
+list.summary.kbs: Knowledge bases
+list.summary.docs: Documents
+list.summary.chunks: Chunks
+list.summary.vectors: Vectors
+list.emptyTitle: No knowledge bases
+list.emptyHint: Add knowledge bases to knowledgeBases in the chatluna-kb-v3 config, then refresh.
+list.noMatchTitle: No matching knowledge bases
+list.noMatchHint: Try another keyword.
+list.noDescription: No description
+list.columns.kb: Knowledge base
+list.columns.docs: Documents
+list.columns.chunks: Chunks
+list.columns.vectors: Vectors
+list.columns.actions: Actions
+workbench.backToList: Back to knowledge bases
+workbench.viewToggle: Switch document view
+workbench.viewList: List
+workbench.viewCard: Cards
+workbench.statusFilter: Filter by status
+workbench.filterByStatus: 'Filter by {status}'
+workbench.allStatusesHint: Show documents in every status
+workbench.docCount: '{count} documents'
+workbench.facts.docs: '{count} docs'
+workbench.facts.chunks: '{count} chunks'
+workbench.facts.vectors: '{count} vectors'
+workbench.facts.chars: '{count} chars'
+workbench.transcribePending: Transcribe pending
+workbench.transcribing: Transcribing…
+workbench.transcribePendingHint: Queue pending images, scanned PDFs, and audio for background transcription
+actions.ingest: Add
+actions.properties: Knowledge base properties
+actions.rebuild: Rebuild index
+actions.reparse: Reparse
+actions.reparsing: Parsing…
+actions.retry: Retry
+actions.edit: Edit
+actions.save: Save
+actions.saving: Saving…
+actions.delete: Delete
+actions.refresh: Refresh
+actions.cancel: Cancel
+actions.confirm: Confirm
+actions.close: Close
+actions.upload: Upload
+doclist.title: Documents
+doclist.allStatuses: All statuses
+doclist.empty: No documents yet
+doclist.emptyHint: Click Ingest to add text, files or URLs.
+doclist.emptyFiltered: No matching documents
+doclist.emptyFilteredHint: Adjust the status or folder filter and try again.
+doclist.selectHint: Select a document to inspect its outline and chunks.
+doclist.columns.doc: Document
+doclist.columns.status: Status
+doclist.columns.chunks: Chunks
+doclist.columns.chars: Characters
+doclist.columns.updated: Updated
+doclist.columns.actions: Actions
+doclist.actions.view: View
+doclist.chunks: '{count} chunks'
+doclist.chars: '{count} chars'
+doclist.updated: 'Updated {time}'
+folders.title: Folders
+folders.all: All documents
+folders.select: Select folder
+folders.expand: Expand folder
+folders.collapse: Collapse folder
+folders.breadcrumb: Folder path
+folders.resize: Resize folder sidebar
+folders.resizeHint: Drag to resize sidebar; double-click to reset
+pagination.label: Pagination
+pagination.prev: Previous
+pagination.next: Next
+pagination.pageNumber: 'Page {page}'
+pagination.perPage: Per page
+pagination.perPageOption: '{count} docs'
+status.completed: Completed
+status.pending: Pending
+status.processing: Processing
+status.failed: Failed
+status.pending_transcribe: Pending transcribe
+statusHint.completed: Parsed and indexed; searchable now. Vectors may finish in the background.
+statusHint.pending: Stored and waiting to be parsed and indexed (lazy indexing or queued).
+statusHint.processing: Currently parsing, chunking and indexing.
+statusHint.failed: Parsing or indexing failed; review the error and retry or reparse.
+statusHint.pending_transcribe: Image, scanned file, or audio awaiting vision/speech transcription; not searchable yet.
+kind.text: Text
+kind.image: Image
+kind.pdf: PDF
+kind.audio: Audio
+viewer.back: Back to documents
+viewer.toc: Outline
+viewer.chunks: Chunks
+viewer.noToc: No headings
+viewer.noChunks: No chunks generated yet
+viewer.noChunksHint: Content will appear here after parsing completes.
+viewer.context: Context prefix
+viewer.pages: 'Page {count}'
+viewer.readingView: Read
+viewer.chunkView: Chunks
+viewer.viewToggle: Switch reading and chunk views
+viewer.reparseHint: Re-extract text from the source file and rebuild chunks
+viewer.reparseNoStorage: Source file not archived; extracted text only
+viewer.reparsing: Parsing…
+viewer.retryHint: Reparse this failed document
+viewer.editHint: Edit document content
+viewer.editing: Edit document
+viewer.titleField: Title
+viewer.contentField: Content (Markdown)
+viewer.titleRequired: Title is required
+viewer.contentRequired: Content is required
+viewer.unsavedConfirm: You have unsaved changes. Discard them?
+viewer.resizeHint: Drag to resize reading width; double-click to reset
+viewer.readerWidth: Reading width
+reader.toc: Outline
+reader.showToc: Show outline
+reader.pinToc: Pin outline
+reader.unpinToc: Unpin outline
+viewer.deleteHint: Delete this document
+viewer.error: Failed to load document
+viewer.imageMissing: Missing image
+viewer.attachmentMissing: 'Attachment not found: {name}'
+pdf.viewToggle: PDF view switch
+pdf.originalView: Original PDF
+pdf.parsedView: Parsed text
+pdf.chunksView: Chunks
+pdf.frameTitle: 'Original PDF: {title}'
+pdf.loading: Loading original PDF…
+pdf.missingNotice: Original file is unavailable; switched to parsed text.
+pdf.loadFailedNotice: Could not load the original PDF; switched to parsed text.
+pdf.retryOriginal: Retry original PDF
+pdf.download: Download original
+pdf.downloading: Downloading…
+pdf.downloadFailed: 'Failed to download the original file: {message}'
+pdf.openInNewTab: Open in new tab
+pdf.opening: Opening…
+pdf.openFailed: 'Failed to open the original file: {message}'
+pdf.popupBlocked: The new tab was blocked by the browser. Allow popups and try again.
+pdf.visionReparse: 'Re-parse with vision (@vision)'
+pdf.visionReparsing: Re-parsing with vision…
+pdf.visionStarting: Submitting vision re-parse…
+pdf.visionQueued: Vision re-parse queued
+pdf.visionRunning: Vision re-parse in progress
+pdf.visionPercent: '{percent}%'
+pdf.visionProgressCount: 'Page {current}/{total}'
+pdf.visionCompleted: Vision re-parse completed; parsed text refreshed.
+pdf.visionFailed: Vision re-parse failed
+pdf.visionCancelled: Vision re-parse cancelled
+pdf.visionPermissionDenied: Administrator permission required (level 4 with access to this knowledge base)
+pdf.notFound: Document not found or original file unavailable
+pdf.dismiss: Dismiss notice
+multimodal.imageTitle: Image details
+multimodal.imageHint: Edit the description, OCR text, and tags, then save; saved text is searchable.
+multimodal.assetsTitle: Inline images
+multimodal.assetsHint: Edit or recognize inline images; their descriptions feed the anchored chunk index.
+multimodal.assetsSummary: 'Inline images: {count} · Expand to view/edit'
+multimodal.assetsSummaryExpanded: 'Inline images: {count} · Collapse'
+multimodal.audioTitle: Audio transcript
+multimodal.audioHint: Play the audio and edit the transcript, summary, and tags; saved text is searchable.
+multimodal.description: Description
+multimodal.descriptionPlaceholder: Describe the subject, scene, and details…
+multimodal.ocrText: OCR text
+multimodal.ocrTextPlaceholder: Text visible in the image (optional)…
+multimodal.tags: Tags
+multimodal.tagsPlaceholder: Comma-separated tags (optional)
+multimodal.transcript: Transcript
+multimodal.transcriptPlaceholder: Type or paste the transcript…
+multimodal.summary: Summary
+multimodal.summaryPlaceholder: One-line audio summary (optional)
+multimodal.recognize: Recognize image
+multimodal.reRecognize: Re-recognize
+multimodal.recognizing: Recognizing…
+multimodal.transcribe: Transcribe audio
+multimodal.reTranscribe: Re-transcribe
+multimodal.transcribing: Transcribing…
+multimodal.saved: Saved
+multimodal.permissionDenied: Administrator permission required
+multimodal.pending: Queued for recognition/transcription; click Refresh to see the result once it finishes.
+multimodal.noDescription: Not recognized yet; click Recognize image or fill it in and save.
+multimodal.audioPending: No transcript yet; click Transcribe audio or fill it in and save.
+multimodal.originalMissing: Original image not archived; no preview available, but metadata can still be edited.
+multimodal.originalMissingShort: Original image not archived; metadata can still be edited.
+multimodal.audioMissing: Original audio not archived or unreadable; the transcript can still be edited.
+multimodal.audioLoading: Loading audio…
+multimodal.audioUnsupported: Your browser does not support audio playback.
+multimodal.audioPlayerLabel: 'Audio player: {title}'
+multimodal.lastError: Last error
+multimodal.status.done: Done
+multimodal.status.pending: Pending
+multimodal.status.failed: Failed
+multimodal.status.none: Pending
+multimodal.status.untranscribed: On-demand transcription
+multimodal.status.describedNoBlob: Described (no original)
+multimodal.status.noBlob: No original
+multimodal.statusHint.done: Recognition or transcription is complete and indexed.
+multimodal.statusHint.pending: Queued for background model recognition or transcription.
+multimodal.statusHint.failed: Recognition or transcription failed; review the error and retry.
+multimodal.statusHint.none: Not recognized or transcribed yet; fill it in manually or trigger the model.
+multimodal.statusHint.untranscribed: No text description yet; indexed multimodally. Trigger recognition or transcription on demand, or fill it in manually.
+multimodal.statusHint.describedNoBlob: Text description exists, but the original image is not archived so it cannot be re-recognized.
+multimodal.statusHint.noBlob: Original image not archived and no description yet; expand and fill it in manually.
+multimodal.source.agent: Written by agent
+multimodal.source.vision: Vision
+multimodal.source.manual: Manual
+multimodal.source.listen: Speech transcription
+md.meta.title: Title
+md.meta.source: Source
+md.meta.created: Created
+md.meta.tags: Tags
+md.meta.date: Date
+md.meta.aliases: Aliases
+md.frontmatter: Document properties
+md.callout.note: Note
+md.callout.tip: Tip
+md.callout.info: Info
+md.callout.warning: Warning
+md.callout.caution: Caution
+md.callout.important: Important
+md.callout.danger: Danger
+md.callout.example: Example
+md.callout.quote: Quote
+md.callout.todo: Todo
+globalSearch.open: Search knowledge bases
+globalSearch.label: Search
+globalSearch.title: Global search
+globalSearch.description: Search documents across all readable knowledge bases
+globalSearch.placeholder: Search all knowledge bases…
+globalSearch.hint: Type a keyword to search all readable knowledge bases.
+globalSearch.searching: Searching…
+globalSearch.empty: No matching documents
+globalSearch.emptyHint: Try another keyword.
+globalSearch.noKb: No knowledge bases available
+globalSearch.failed: 'Search failed: {message}'
+globalSearch.devScore: 'Score {score}'
+settings.devMode: Developer mode
+settings.devModeHint: Show retrieval diagnostics, chunk view, and maintenance actions.
+settings.colorway: Document colors
+settings.colorwayHint: Choose a color scheme for links, tags, quotes, tables, and code in documents.
+colorway.default: Default
+colorway.indigo: Indigo
+colorway.teal: Teal
+colorway.violet: Violet
+colorway.amber: Amber
+colorway.rose: Rose
+settings.summaryTitle: Models and retrieval service
+settings.embedding: Embedding model
+settings.rerank: Rerank model
+settings.vectorBackend: Vector backend
+settings.vectorTitle: Vector indexing strategy
+settings.vectorAutoEnabled: Auto-build vector index
+settings.vectorAutoHint: Build the vector index automatically once thresholds are reached; when off, only the lexical index is built.
+settings.vectorDocsThreshold: Document threshold
+settings.vectorDocsThresholdHint: Default 50; 0 means unlimited
+settings.vectorCharsThreshold: Character threshold
+settings.vectorCharsThresholdHint: Default 200000; 0 means unlimited
+settings.vectorLazyHint: Small knowledge bases below the threshold still get a lexical index automatically — searchable on save with zero embedding cost.
+settings.vectorApplyHint: Changes take effect immediately after saving and are persisted.
+settings.visionTitle: Multimodal recognition (@vision / @listen)
+settings.visionAutoOnUpload: Auto-recognize uploaded images
+settings.visionAutoOnUploadHint: Transcribe new image documents with the vision model into searchable text.
+settings.pdfVisionEnabled: PDF page vision
+settings.pdfVisionEnabledHint: Run the vision model page by page on scanned PDFs.
+settings.pdfVisionMaxPages: PDF vision max pages
+settings.pdfVisionMaxPagesHint: 1 to 200; default 20
+settings.audioListenEnabled: Auto-transcribe audio
+settings.audioListenEnabledHint: Transcribe new audio documents with the listen model.
+settings.audioMaxMb: Audio size limit (MB)
+settings.audioMaxMbHint: 1 to 500; default 25
+settings.visionModel: Vision model
+settings.listenModel: Listen model
+settings.modelRoleHint: Leave blank or use an @role to let the framework resolve the default by role.
+settings.visionModelPlaceholder: '@vision (blank follows the framework role default)'
+settings.listenModelPlaceholder: '@listen (blank follows the framework role default)'
+settings.save: Save settings
+settings.saving: Saving…
+settings.saved: Settings saved and applied immediately
+settings.resetDefaults: Reset to defaults
+settings.resetting: Resetting…
+settings.resetDone: Default settings restored
+settings.loadFailed: 'Failed to load settings: {message}'
+settings.saveFailed: 'Save failed: {message}'
+settings.resetFailed: 'Failed to reset settings: {message}'
+settings.permissionDenied: Administrator permission required
+settings.invalidThreshold: Thresholds must be integers greater than or equal to 0
+settings.invalidPdfPages: PDF vision pages must be an integer between 1 and 200
+settings.invalidAudioMaxMb: Audio size limit must be an integer between 1 and 500
+engine.title: Engine status
+engine.heroReady: Engine config loaded
+engine.heroDegraded: Embedding unset; keyword retrieval only
+engine.heroChip: 'Vector backend: {vector}'
+engine.kpi.vectorBackend: Vector backend
+engine.kpi.embeddingDim: Embedding dimension
+engine.kpi.dimValue: '{dim}d'
+engine.kpi.worker: Parse concurrency
+engine.kpi.threshold: Lazy index threshold
+engine.kpi.thresholdValue: '{docs} docs / {chars} chars'
+engine.embeddingTitle: Embedding model
+engine.embeddingModelLabel: Model address
+engine.roleAuto: Framework role auto-resolved
+engine.roleExplicit: Explicit model address
+engine.roleUnset: Not configured
+engine.embeddingAutoHint: 'Addresses starting with @ are resolved by framework role; when unavailable retrieval degrades to keyword search with a clear reason.'
+engine.embeddingExplicitHint: 'Uses the explicit model address directly; per-KB overrides are supported, and retrieval degrades to keyword search on failure.'
+engine.embeddingUnsetHint: 'No Embedding model configured; retrieval uses keyword BM25 only.'
+engine.rerankTitle: Rerank model
+engine.rerankModelLabel: Model address
+engine.rerankSwitch: Switch
+engine.rerankCircuit: Circuit breaker
+engine.rerankCircuitLabel: Auto breaker · falls back to RRF
+engine.rerankCircuitHint: 'The backend does not report a live breaker snapshot; timeouts or unavailability open the breaker and fall back to RRF order.'
+engine.retrievalTitle: Retrieval parameters
+engine.exactConfigured: Configured switch
+engine.exactHint: 'The vector backend reports exact-search mode; when unreported it reflects the configured request.'
+engine.noVectorBackend: No vector service
+engine.thresholdTitle: Lazy indexing and migration
+engine.thresholdLabel: Auto-index threshold
+engine.kbsTitle: Knowledge base status
+engine.openKb: Open
+engine.threshold: Auto indexing condition
+engine.thresholdValue: 'Indexes automatically after {docs} documents or {chars} characters'
+engine.exact: Vector retrieval mode
+engine.exactOn: Exact search
+engine.exactOff: Approximate search
+engine.exactRequested: Exact search requested
+engine.exactUnverified: Not reported
+engine.exactValue: '{state} (configured: {configured})'
+engine.toolPrefix: Tool prefix
+engine.embedding: Embedding model
+engine.embeddingValue: '{model} ({dim}d)'
+engine.unset: Not configured (keyword retrieval only)
+engine.vectorBackend: Vector backend
+engine.rerank: Optional rerank
+engine.rerankValue: '{model} ({state})'
+engine.enabled: On
+engine.disabled: Off
+engine.worker: Parsing concurrency
+engine.migration: Legacy migration
+engine.migrationValue: Existing documents and vectors can be migrated directly
+engine.available: Available
+engine.unavailable: Unavailable
+engine.progress.docs: Docs threshold progress
+engine.progress.chars: Chars threshold progress
+ingest.title: Add
+ingest.description: Drop files to add them automatically, or paste text or add a link.
+ingest.tab.text: Paste text
+ingest.tab.file: Files
+ingest.tab.url: Add link
+ingest.dropTitle: Drop files here to upload
+ingest.dropHint: 'or click to choose files · .zip batch import supported · up to {max} per batch · {mb} MB max each'
+ingest.batchLimit: 'Up to {max} files per batch; extra files were ignored.'
+ingest.fileTooLarge: 'Exceeds {max} MB per-file limit'
+ingest.otherOptions: Or
+ingest.backToFiles: Back to file upload
+ingest.status.queued: Waiting
+ingest.status.uploading: Uploading
+ingest.status.done: Done
+ingest.status.failed: Failed
+ingest.statusHint.queued: Queued for upload and ingestion
+ingest.statusHint.uploading: Uploading and parsing
+ingest.statusHint.done: Ingested and entering indexing
+ingest.statusHint.failed: Upload or ingestion failed
+ingest.parseFailed: Parsing failed
+ingest.uploading: Uploading…
+ingest.titleField: Title
+ingest.contentField: Content (Markdown/text)
+ingest.contentPlaceholder: Paste content to keep…
+ingest.urlField: URL
+ingest.urlPlaceholder: https://example.com/page
+ingest.docDate: Doc date (YYYY-MM-DD, optional)
+ingest.effectiveFrom: Effective from (YYYY-MM-DD, optional)
+ingest.effectiveUntil: Effective until (YYYY-MM-DD, exclusive, optional)
+ingest.submit: Add
+ingest.submitting: Adding…
+ingest.done: 'Added: {title}'
+ingest.duplicate: 'Duplicate content: {title}'
+ingest.required: Please fill required fields
+ingest.zipImporting: Importing archive…
+ingest.zipSummary: '{imported} imported / {updated} updated / {duplicate} duplicate / {skipped} skipped / {failed} failed'
+ingest.zipReasons: Skipped / failed details
+ingest.zipReasonUnknown: No reason provided
+ingest.zipMore: '{count} more not shown'
+confirm.deleteTitle: Delete document
+confirm.deleteBody: 'Permanently delete "{title}" with its chunks, indexes and related assets.'
+confirm.rebuildTitle: Rebuild index
+confirm.rebuildBody: 'Rebuild the retrieval index for "{name}".'
+toast.deleted: Document deleted
+toast.reparsed: 'Reparsed ({count} chunks)'
+toast.saved: Document saved
+toast.ingested: Ingestion complete
+common.loading: Loading…
+common.error: Something went wrong
+common.none: None
+common.unknown: Unknown
+jobs.kind.rebuild_index: Rebuild index
+jobs.kind.rebuild_vectors: Rebuild vectors
+jobs.kind.transcribe: Recognize / transcribe
+jobs.status.queued: Queued
+jobs.status.running: Running
+jobs.status.completed: Completed
+jobs.status.failed: Failed
+jobs.status.cancelled: Cancelled
+jobs.starting: Starting job…
+jobs.cancelling: Cancelling…
+jobs.cancel: Cancel job
+jobs.dismiss: Close
+jobs.progressCount: '{current} / {total}'
+jobs.progressPercent: '{percent}%'
+jobs.completed.rebuild_index: Index rebuilt
+jobs.completed.rebuild_vectors: Vectors rebuilt
+jobs.completed.transcribe: Recognition / transcription complete
+jobs.cancelled: Job cancelled
+jobs.failed: Job failed
+jobs.cancelFailed: Cancel failed; try again
+jobs.pollError: Progress refresh failed; retrying…
+errors.permissionDenied: You do not have permission to perform this action
+errors.unauthorized: Your session has expired; sign in again and retry
+errors.encrypted: The file is encrypted; decrypt it before uploading
+errors.unsupportedArchive: .rar, .7z, and unknown binary files are not supported; extract or convert them to PDF, Office, or text first
+errors.zipTooLarge: The archive is too large, has too many entries, or expands beyond the size limit; split it and try again
+errors.zipInvalid: The archive is corrupted or uses an unsupported compression method; repack it and try again
+errors.parseFailed: Parsing timed out or the file is corrupted; check the file and try again
+errors.fileTooLarge: The file exceeds the size limit; compress or split it and try again
+errors.emptyFile: The file is empty; check it and try again
+errors.unsupportedType: This file type is not supported; convert it to PDF, Office, or text first
+errors.noText: No extractable text was found; make sure the file is not a pure image or scan, or run OCR first
+errors.sourceMissing: The source file is missing; upload the document again
+kbProps.createTitle: New knowledge base
+kbProps.editTitle: Knowledge base properties
+kbProps.createHint: Enter a name and description to create one, then add documents right away.
+kbProps.editHint: Edit the knowledge base name and description.
+kbProps.name: Name
+kbProps.namePlaceholder: Name this knowledge base
+kbProps.description: Description
+kbProps.descriptionPlaceholder: What is this knowledge base for? (optional)
+kbProps.embeddingModel: Embedding model
+kbProps.embeddingModelPlaceholder: Leave blank for the default model
+kbProps.embeddingDim: Embedding dimension
+kbProps.embeddingDimPlaceholder: Default dimension
+kbProps.nameRequired: Enter a knowledge base name
+kbProps.invalidDim: Embedding dimension must be a positive integer
+kbProps.create: Create
+kbProps.save: Save
+kbProps.saving: Saving…
+kbProps.created: Knowledge base created
+kbProps.updated: Knowledge base updated
+rules.title: Permissions
+rules.hint: Rules match top to bottom and apply immediately after saving, with no restart needed.
+rules.systemOwnerTitle: 'Owner · built-in rule'
+rules.systemBadge: Built-in
+rules.systemOwnerDesc: 'Permission level 5 owners have read, write, and manage access to every knowledge base by default in WebUI, direct messages, and group chats, regardless of the rules below. The rules below constrain other users and can target specific groups, platforms, users, and minimum levels.'
+rules.add: New rule
+rules.save: Save changes
+rules.saving: Saving…
+rules.emptyTitle: No routing rules
+rules.emptyWarning: Saving empty rules leaves full access only to level 5 admins; everyone else can only read public KBs and cannot write or manage them. Make sure you do not lock yourself out.
+rules.emptyConfirm: Rules are empty. Saving keeps full access only for level 5 admins. Save anyway?
+rules.deleteConfirm: 'Delete rule "{id}"?'
+rules.edit: Edit
+rules.moveUp: Move up
+rules.moveDown: Move down
+rules.owner: Config owner rule
+rules.match: Match
+rules.match.all: Matches all
+rules.defaultKb: Default KB
+rules.defaultKbPlaceholder: Leave blank for the global default KB
+rules.readableKbs: Readable
+rules.writableKbs: Writable
+rules.manageableKbs: Manageable
+rules.createTitle: New routing rule
+rules.editTitle: Edit routing rule
+rules.editorHint: Pick from the listed choices; platform, guild and user still accept manual input as a fallback. More specific matches win, and later rules override earlier rules with the same score.
+rules.scene: Scene
+rules.scene.all: All
+rules.scene.direct: Direct
+rules.scene.group: Group
+rules.platform: Platform
+rules.platform.any: Any
+rules.platform.manual: Other platform (enter manually)
+rules.platform.manualPlaceholder: Enter a platform name, e.g. onebot
+rules.minLevel: Minimum permission level
+rules.level.any: Any
+rules.level.0: 0 · Guest
+rules.level.1: 1 · User
+rules.level.2: 2 · Member
+rules.level.3: 3 · Group admin
+rules.level.4: 4 · Admin
+rules.level.5: 5 · Owner
+rules.guildId: Guild ID
+rules.guild.pickerPlaceholder: Any; search guild name or enter guild ID
+rules.guild.pickerEmpty: No guilds available; enter a guild ID directly
+rules.userId: User ID
+rules.user.pickerPlaceholder: Any; search nickname or enter user ID
+rules.user.pickerEmpty: No users available; enter a user ID directly
+rules.wildcard: All (*)
+rules.applyCreate: Add to list
+rules.applyEdit: Update rule
+rules.saved: Rules saved and applied immediately
+rules.dirtyHint: You have unsaved changes. Click "Save changes" to persist them.
+kbProps.delete: Delete knowledge base
+kbProps.deleteConfirm: 'Delete the empty knowledge base "{name}"? This cannot be undone.'
+kbProps.confirmDelete: Delete
+kbProps.deleting: Deleting…
+kbProps.deleted: Knowledge base deleted
+settings.eg2Title: EG2 multimodal embedding service
+settings.eg2Enabled: Enable EG2 multimodal retrieval
+settings.eg2EnabledHint: Use external EG2 nodes for text and multimodal vector retrieval once enabled; confirm migration for existing knowledge bases first.
+settings.eg2TextUrl: Text node URL (Node A)
+settings.eg2TextUrlPlaceholder: http://127.0.0.1:18089
+settings.eg2TextUrlHint: Handles text and query embeddings; leave blank to restore the default URL.
+settings.eg2MultimodalUrl: Multimodal node URL (Node B)
+settings.eg2MultimodalUrlPlaceholder: http://127.0.0.1:18099
+settings.eg2MultimodalUrlHint: Handles image, audio, and direct multimodal indexing; leave blank to restore the default URL.
+settings.eg2ApiKey: API key
+settings.eg2ApiKeyPlaceholder: Enter a new API key (leave blank to keep the current one)
+settings.eg2.apiKeyConfigured: API key configured
+settings.eg2.apiKeyUnconfigured: API key not configured
+settings.eg2.apiKeyWillClear: The configured key will be cleared on save
+settings.eg2.apiKeyClear: Clear configured key
+settings.eg2.apiKeyKeep: Keep key
+settings.eg2MultimodalDistanceThreshold: Multimodal distance threshold
+settings.eg2MultimodalDistanceThresholdHint: 0 to 1 in steps of 0.05; default 0.35
+settings.eg2MultimodalMaxSlots: Multimodal reserved slots
+settings.eg2MultimodalMaxSlotsHint: Integer from 1 to 10; default 3
+settings.eg2DirectMultimodalIndex: Direct multimodal indexing
+settings.eg2DirectMultimodalIndexHint: Index images and audio directly into multimodal vectors without waiting for transcripts.
+settings.eg2FallbackTranscribeOnOffline: Fall back to transcription when Node B is offline
+settings.eg2FallbackTranscribeOnOfflineHint: Transcribe query media first and fall back to text retrieval when the multimodal node is unavailable.
+settings.eg2PreferLocalForQuery: Prefer local text for queries
+settings.eg2PreferLocalForQueryHint: Prefer local text embeddings when a query includes both text and media.
+settings.eg2.statusTitle: Node status and queue
+settings.eg2.probe: Probe
+settings.eg2.probing: Probing…
+settings.eg2.statusFailed: 'Failed to load status: {message}'
+settings.eg2.nodeA: Node A · Text / query
+settings.eg2.nodeAHint: Handles text and query vector embeddings.
+settings.eg2.nodeB: Node B · Multimodal / documents
+settings.eg2.nodeBHint: Handles images, audio, and direct multimodal indexing.
+settings.eg2.state.online: Online
+settings.eg2.state.offline: Offline
+settings.eg2.state.unknown: Unknown
+settings.eg2.latency: Latency
+settings.eg2.latencyMs: '{value} ms'
+settings.eg2.checkedAt: Last check
+settings.eg2.cooldown: 'Cooling down: {seconds}s remaining (until {time})'
+settings.eg2.pendingTitle: Multimodal queue
+settings.eg2.pending.active: Active
+settings.eg2.pending.queued: Queued
+settings.eg2.pending.pendingDocs: Pending docs
+settings.eg2.pending.recoverQueued: Recovery queued
+settings.eg2.yes: 'Yes'
+settings.eg2.no: 'No'
+settings.eg2.apiKeyState: API key
+settings.eg2.confirmTitle: Enable EG2 multimodal capability
+settings.eg2.confirmBody: 'After enabling, existing knowledge bases need their model updated and vectors rebuilt in developer mode; otherwise they keep using the old vectors. Continue?'
+settings.eg2.confirmField.eg2Enabled: Enable EG2 multimodal retrieval
+settings.eg2.confirmField.eg2DirectMultimodalIndex: Enable direct multimodal indexing
+settings.invalidEg2Threshold: The multimodal distance threshold must be a number between 0 and 1
+settings.invalidEg2Slots: Multimodal reserved slots must be an integer between 1 and 10
+settings.invalidEg2Url: Node URLs must be valid http/https URLs, or left blank to restore defaults
+settings.appearanceTitle: Appearance and reading
+settings.appearanceImmediate: Color scheme applies immediately and is stored in this browser; no need to save settings.
+settings.vectorModeTitle: Vector and retrieval mode
+settings.engineModeLabel: Vector engine mode
+settings.mode.framework: Standard mode (follow framework @embed)
+settings.mode.frameworkHint: Use the framework @embed model — shared across the ecosystem and simple to configure.
+settings.mode.eg2: Full multimodal mode (recommended · EG2)
+settings.mode.eg2Hint: Local EG2 740M covers text and multimodal vectors together, works offline, and has no API cost.
+settings.live.framework: 'Current vector engine: framework @embed ({model})'
+settings.live.eg2: 'Current vector engine: EG2 multimodal ({topology})'
+settings.live.aligned: Aligned with framework @embed
+settings.live.unaligned: Not aligned with framework @embed
+settings.live.frameworkModel: 'Framework Embedding model: {model}'
+settings.upgrade.title: Upgrade to the local multimodal vector engine (EG2)
+settings.upgrade.hint: One single-node instance handles text, image, and audio vectors without extra API calls.
+settings.upgrade.action: Deployment guide
+settings.eg2Guide: Deployment guide
+settings.topologyTitle: Node topology
+settings.topology.single: Single node, full power (740M, recommended)
+settings.topology.singleShort: single node
+settings.topology.singleHint: One address handles both text and multimodal vectors.
+settings.topology.dual: Dual-node collaboration
+settings.topology.dualShort: dual node
+settings.topology.dualHint: Deploy text and multimodal nodes separately to scale the load.
+settings.eg2NodeUrlSingle: Node URL (shared by text and multimodal)
+settings.eg2NodeUrlSingleHint: The single-node instance handles text and multimodal embedding; leave blank to restore the default URL.
+settings.eg2ApiKeyReplacePlaceholder: Enter a new API key to replace it (leave blank to keep the current one)
+settings.eg2.apiKeyConfiguredMasked: API key configured (masked)
+settings.eg2.apiKeyHelper: Leave blank to keep the configured key; enabling clear and saving sends an empty value to remove it.
+settings.eg2.test: Test connection
+settings.eg2.testing: Testing…
+settings.eg2.testHint: Tests using the unsaved URLs and key in the form above; the key is never echoed.
+settings.eg2.testFailed: 'Test failed: {message}'
+settings.eg2.test.ok: Connection test passed
+settings.eg2.test.failed: Connection test failed
+settings.eg2.test.dimension: '{dim}d'
+settings.eg2.test.role.single: Single node
+settings.eg2.test.role.text: Text node
+settings.eg2.test.role.multimodal: Multimodal node
+settings.eg2.singleNode: Single node · text and multimodal
+settings.eg2.singleNodeHint: Handles text, image, and audio vector embeddings together.
+settings.eg2.advancedSummary: Threshold, slots, and fallback
+settings.advanced: Advanced parameters
+settings.sync.title: Align framework @embed
+settings.sync.hint: Point the framework Embedding model at EG2 so ecosystem features and knowledge bases share one vector space.
+settings.sync.dirtyHint: Save your changes before syncing to framework @embed.
+settings.sync.button: Sync framework @embed
+settings.sync.syncing: Syncing…
+settings.sync.confirmTitle: Sync framework @embed to EG2? (uses saved settings)
+settings.sync.confirmBody: Sync uses the saved settings and changes the framework global Embedding model, covering every plugin that uses @embed (including the ChatLuna memory plugin chatluna-memory-hybrid). Confirm the impact before continuing.
+settings.sync.impact.ecosystem: Ecosystem sharing benefit — the ChatLuna memory plugin (chatluna-memory-hybrid) and other plugins using @embed switch together to the local, free 768d EG2 and share one vector space.
+settings.sync.impact.memory: Memory impact — the local EG2 node stays resident in GPU/system memory; if the memory plugin or others hardcode an older embeddingModel, audit their settings as well.
+settings.sync.impact.rebuild: Existing knowledge bases need vector rebuilds — old vectors are not converted automatically; rebuild them per knowledge base in developer mode.
+settings.sync.confirm: Confirm sync
+settings.sync.failed: 'Sync failed: {message}'
+settings.sync.done: 'Synced: {model} (previous: {previous})'
+settings.sync.notSynced: 'Sync incomplete: {reason}'
+settings.sync.unsupported: 'The current offline framework does not support automatic sync: {reason}'
+settings.sync.manualGuide: 'Manually set the framework Embedding model to {model}, then refresh this page.'
+settings.sync.noReason: No reason provided
+settings.vectorAutoSection: Small-KB auto vector thresholds
+settings.vectorAutoSummaryOn: 'On · {docs} docs / {chars} chars'
+settings.vectorAutoSummaryOff: Off (lexical index only)
+settings.vectorAutoEg2Tip: The local engine has no API cost — set thresholds to 0 to give every knowledge base semantic retrieval immediately.
+settings.vectorAutoEnableAll: Enable all at once
+settings.processingTitle: Image, PDF, and audio processing strategy
+settings.processing.hint: These switches only affect newly ingested images, PDFs, and audio documents.
+settings.ingestStrategyLabel: Ingest strategy
+settings.ingest.vectorFirst: Bandwidth first (recommended)
+settings.ingest.vectorFirstHint: Ingest writes multimodal vectors only; @vision / @listen runs on demand when viewing details, needed for retrieval, or when nodes are offline.
+settings.ingest.transcribeBoth: Deep read first
+settings.ingest.transcribeBothHint: Ingest writes multimodal vectors and automatically runs @vision / @listen to produce text; retrieval is richer but consumes model quota continuously.
+settings.ingest.note: The strategy decides whether newly ingested images, PDFs, and audio are auto-read; existing documents are unaffected.
+settings.devModelTitle: Model overrides (developer)
+settings.devModelHint: Hidden by default; developer mode exposes vision and listen model overrides.
+settings.unsavedLabel: Unsaved settings changes
+settings.unsavedChanges: You have unsaved settings changes
+settings.discard: Discard
+settings.diagnosticsTitle: Engine diagnostics
+settings.diag.activeEngine: Active engine
+settings.diag.engine.framework: Framework @embed
+settings.diag.engine.eg2: EG2 multimodal
+settings.diag.activeModel: Active Embedding model
+settings.diag.frameworkEmbed: Framework Embedding model
+settings.diag.aligned: Framework alignment
+settings.kbStatus.title: Knowledge base vector status
+settings.kbStatus.compatible: Compatible with current engine
+settings.kbStatus.compatibleEg2: 'Compatible with current engine · EG2 {dim}d'
+settings.kbStatus.incompatible: Old model · vector rebuild needed
+settings.kbStatus.effectiveModel: Effective model
+settings.kbStatus.expectedModel: Expected model
+settings.kbStatus.incompatibleHint: '"Update model and rebuild vectors" first sets embeddingModel to {expected}, then starts a vector rebuild job.'
+settings.kbStatus.rebuild: Rebuild vectors
+settings.kbStatus.rebuildWithFix: Update model and rebuild vectors
+settings.kbStatus.rebuilding: Rebuilding…
+multimodalSearch.open: Multimodal search
+multimodalSearch.title: Multimodal search
+multimodalSearch.clear: Clear
+multimodalSearch.close: Close and return to the document list
+multimodalSearch.modeLabel: Search mode
+multimodalSearch.mode.text: Text
+multimodalSearch.mode.image: Image
+multimodalSearch.mode.audio: Audio
+multimodalSearch.queryLabel: Search text
+multimodalSearch.queryOptionalLabel: Additional description (optional)
+multimodalSearch.placeholder.text: Enter keywords, e.g. cat sleeping in the sun…
+multimodalSearch.placeholder.image: Describe the image you are looking for (optional)
+multimodalSearch.placeholder.audio: Describe the sound or content you are looking for (optional)
+multimodalSearch.imageFile: Choose image
+multimodalSearch.audioFile: Choose audio
+multimodalSearch.imageFileHint: Supports PNG, JPG/JPEG, WEBP, and GIF, up to 5 MB.
+multimodalSearch.audioFileHint: Supports WAV, MP3, OGG, OPUS, MP4, M4A, FLAC, WEBM, and AAC, up to 10 MB.
+multimodalSearch.selectedFile: 'Selected: {name} ({size})'
+multimodalSearch.queryRequired: Enter search text first
+multimodalSearch.fileRequired: Choose a file to search with
+multimodalSearch.invalidFileType: 'Unsupported file type: images support PNG/JPG/JPEG/WEBP/GIF; audio supports WAV/MP3/OGG/OPUS/MP4/M4A/FLAC/WEBM/AAC'
+multimodalSearch.emptyFile: The file is empty; choose another file
+multimodalSearch.fileTooLarge: 'File is too large; keep it within {limit} MB'
+multimodalSearch.readFailed: Failed to read the file; choose it again
+multimodalSearch.reading: Reading file…
+multimodalSearch.searching: Searching…
+multimodalSearch.submit: Search
+multimodalSearch.failed: 'Search failed: {message}'
+multimodalSearch.hint: Pick text, image, or audio mode to search; results open documents directly.
+multimodalSearch.empty: No matching documents
+multimodalSearch.emptyHint: Try another description, image, or audio clip.
+multimodalSearch.thumbFailed: Thumbnail unavailable
+multimodalSearch.audioUnavailable: Audio source unavailable
+multimodalSearch.matchSource.lexical: Keyword
+multimodalSearch.matchSource.vector: Vector
+multimodalSearch.matchSource.hybrid: Hybrid
+multimodalSearch.matchSource.multimodal_vector: Multimodal vector
+multimodalSearch.needsTranscribe: Needs deep read
+multimodalSearch.confidence.high: High
+multimodalSearch.confidence.medium: Medium
+multimodalSearch.confidence.low: Low
+multimodalSearch.confidenceLabel: Match confidence
+multimodalSearch.confidencePercent: '{percent}%'
+multimodalSearch.transcribe: Deep read
+multimodalSearch.transcribeHint: Transcribe or recognize this document and add it to the text index
+multimodalSearch.transcribing: Queueing…
+multimodalSearch.transcribeQueued: Queued
+multimodalSearch.transcribeFailed: Transcription failed
+multimodalSearch.transcribeError: 'Deep read failed: {message}'
+multimodalSearch.warning.nodeOffline: The multimodal node is offline; fell back to text retrieval. Results may be incomplete.
+multimodalSearch.warning.visionFailed: Failed to recognize the query media; fell back to text retrieval.
+multimodalSearch.warning.unsupported: This knowledge base or configuration does not support multimodal search; check the EG2 switch and index.
+multimodalSearch.warning.textFallback: Multimodal search fell back to text retrieval.
+multimodalSearch.warning.degraded: Vector retrieval is degraded; only available retrieval channels are included.
+onboarding.title: Set up the EG2 multimodal vector engine
+onboarding.description: Install the local vector service, verify the connection, and enable it in three steps. Nothing changes until you save.
+onboarding.stepsLabel: Setup steps
+onboarding.step.device: Choose device type
+onboarding.step.commands: Install and start
+onboarding.step.connect: Verify and enable
+onboarding.device.heading: Choose the setup that fits your device
+onboarding.device.hint: Pick the closest match; you can adjust it later.
+onboarding.device.recommended: Recommended
+onboarding.device.endpoint: 'Default address: {url}'
+onboarding.scenario.full.title: Full single-node (740M)
+onboarding.scenario.full.desc: One address handles text, image, and audio vectors with no API cost and offline support; best for a host with a dedicated GPU.
+onboarding.scenario.light.title: Lightweight text-only (270M · 167 MB)
+onboarding.scenario.light.desc: For lightweight servers or mini PCs without a dedicated GPU, using about 315 MB RAM; it only produces text vectors, while images and audio are transcribed by @vision / @listen.
+onboarding.scenario.dual.title: Dual-node (server 270M + local 740M)
+onboarding.scenario.dual.desc: Node A (a 270M text node) stays online on the server for retrieval, while local Node B (740M) starts on demand for multimodal indexing and vector rebuilds.
+onboarding.network.label: Network
+onboarding.network.mirror: China mirror
+onboarding.network.mirrorHint: hf-mirror + Tsinghua PyPI + GitHub proxies; no proxy traffic needed
+onboarding.network.direct: Overseas direct
+onboarding.network.directHint: Official Hugging Face, PyPI, and GitHub sources
+onboarding.os.label: Operating system
+onboarding.os.windows: Windows
+onboarding.os.linux: Linux
+onboarding.commands.heading: Install and start commands
+onboarding.commands.hint: Copy and run each block in order; if you change a port, update the address in the next step too.
+onboarding.commands.nodeA: Node A · Lightweight text node (Linux, 270M)
+onboarding.commands.nodeB: Node B · Local multimodal node (740M)
+onboarding.commands.copy: Copy
+onboarding.commands.copied: Copied
+onboarding.commands.copyFailed: Copy failed; select the command and copy it manually
+onboarding.cmd.full.install: 1. Create a virtual environment and install egemma2
+onboarding.cmd.full.model: 2. Download the EmbeddingGemma 2 model
+onboarding.cmd.full.start: 3. Start the 740M service
+onboarding.cmd.light.model: 1. Download the 270M quantized model
+onboarding.cmd.light.llama: 2. Download and extract llama.cpp b13595
+onboarding.cmd.light.start: 3. Start the 270M text service
+onboarding.cmd.full.cudaHint: 'CUDA 13.5 pitfall: dependencies are pinned to nvidia-cuda-nvrtc / nvidia-cublas >=13.0,<13.5; PTX generated by CUDA 13.5 may fail to load on older drivers.'
+onboarding.cmd.full.bf16Hint: '--bf16 pitfall: keep --bf16 in the start command; omitting it can make some GPUs output NaN vectors.'
+onboarding.cmd.full.windowsHint: Run the commands above in PowerShell on Windows.
+onboarding.cmd.full.linuxHint: The Linux commands use Bash; make sure the current directory is writable for the model and virtual environment.
+onboarding.cmd.light.linuxHint: The Linux commands use the Ubuntu x64 Vulkan build of llama.cpp b13595; other distributions may need the Vulkan runtime installed first.
+onboarding.cmd.light.windowsHint: 'On Windows, download the b13595 Windows x64 archive from llama.cpp Releases (https://github.com/ggml-org/llama.cpp/releases/tag/b13595) and extract it. Keep llama-server.exe, its DLLs, and the model in one folder; in China you can prefix the download URL with https://ghfast.top/.'
+onboarding.cmd.light.proxyHint: 'If a GitHub proxy is unavailable, try the https://gh-proxy.com/ or https://mirror.ghproxy.com/ prefix instead.'
+onboarding.cmd.dual.nodeAHint: 'Node A and Node B must both listen on addresses reachable from the ChatLuna host; expose them only through a private network or tunnel, never directly to the public internet. Node A runs on a Linux server (default port 18089); adjust --host to the server private/Tailscale IP or 0.0.0.0 when needed.'
+onboarding.cmd.dual.nodeBHint: 'Node B starts with the reachable bind address 0.0.0.0:18099, but expose it only through a private network or tunnel and never to the public internet. Set the key with the EGEMMA2_API_KEY environment variable before starting instead of a command-line argument. The API key entered in step 3 must match Node B EGEMMA2_API_KEY, and both Node A and Node B addresses must be reachable from the ChatLuna host.'
+onboarding.connect.heading: Enter node addresses and verify
+onboarding.connect.hint: Start the service first, then enter the actual listening addresses reachable from the ChatLuna host.
+onboarding.url.single: Shared by text and multimodal
+onboarding.url.singleHint: Address of the single-node 740M service; text and multimodal vectors both go here.
+onboarding.url.singleLightHint: The 270M node handles text vectors only; images and audio are transcribed by @vision / @listen.
+onboarding.url.nodeA: Node A · Text node URL
+onboarding.url.nodeAPlaceholder: 'http://<Node A reachable address>:18089'
+onboarding.url.nodeAHint: Handles text and query embeddings; enter a private address reachable from the ChatLuna host.
+onboarding.url.nodeB: Node B · Multimodal node URL
+onboarding.url.nodeBPlaceholder: 'http://<Node B LAN/Tailscale address>:18099'
+onboarding.url.nodeBHint: Handles images, audio, and direct multimodal indexing; the API key must match Node B EGEMMA2_API_KEY and the address must be reachable from the ChatLuna host.
+onboarding.url.invalid: Enter a valid http/https URL
+onboarding.apiKey.label: API key (optional)
+onboarding.apiKey.placeholderSaved: Saved key (leave blank to keep)
+onboarding.apiKey.placeholderEmpty: No key configured; can be left blank
+onboarding.apiKey.hint: Leave blank to keep the saved key; the saved key is never displayed.
+onboarding.test.action: Probe and verify dimension
+onboarding.test.testing: Probing…
+onboarding.test.passed: Connection passed; 768-dimensional vectors confirmed
+onboarding.test.failed: Connection check failed
+onboarding.test.failedWithMessage: 'Probe failed: {message}'
+onboarding.test.dimensionMismatch: 'Returned dimension is {dim}; 768 is required to enable'
+onboarding.consent.label: Also replace the framework global @embed with this local EG2
+onboarding.consent.current: 'Current framework @embed: {model}'
+onboarding.consent.ecosystem: When checked, the ChatLuna memory plugin (chatluna-memory-hybrid) and other plugins using @embed share the local, free 768d EG2.
+onboarding.consent.rebuild: Old vectors are not in the same vector space as EG2; existing knowledge bases need a per-KB vector rebuild.
+onboarding.consent.unchecked: When unchecked, EG2 is enabled only inside chatluna-kb-v3 and the host global @embed is left untouched.
+onboarding.save.action: Save and enable
+onboarding.save.saving: Saving…
+onboarding.save.syncing: Syncing framework @embed…
+onboarding.save.failed: 'Save failed: {message}'
+onboarding.save.permissionDenied: You do not have permission to save settings
+onboarding.outcome.noSync: Saved and enabled EG2 without changing the framework global @embed.
+onboarding.outcome.noSyncHint: You can sync framework @embed at any time from the EG2 card in settings.
+onboarding.outcome.syncDone: 'Saved and enabled EG2; framework @embed now points to {model} (previous: {previous}).'
+onboarding.outcome.syncUnsupported: 'Saved and enabled EG2; this framework does not support automatic sync: {reason}'
+onboarding.outcome.syncManual: 'Manually set the framework Embedding model to {model}, then refresh this page.'
+onboarding.outcome.syncNotSynced: 'Saved and enabled EG2; framework @embed sync did not complete: {reason}'
+onboarding.outcome.syncError: 'Knowledge base settings were saved and EG2 is enabled, but syncing framework @embed failed: {message}. You can retry later in settings.'
+onboarding.overview.checking: Checking knowledge base vector status…
+onboarding.overview.clean: Knowledge base vector status refreshed; no rebuild needed.
+onboarding.overview.failed: Unable to refresh knowledge base vector status; check in developer mode whether a rebuild is needed.
+onboarding.rebuild.title: '{count} knowledge bases still use the old vector model'
+onboarding.rebuild.body: Their old vectors are incompatible with EG2. Rebuild vectors for each knowledge base to use the new engine; old vectors are never overwritten automatically.
+onboarding.rebuild.later: Later
+onboarding.rebuild.go: Go to vector rebuild
+onboarding.done: Done
+onboarding.back: Back
+onboarding.next: Next
+onboarding.nextToConnect: 'Next: verify and enable'
+onboarding.stayStandard: Stay in standard mode (follow framework @embed)

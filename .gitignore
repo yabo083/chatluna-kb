@@ -1,0 +1,10 @@
+node_modules/
+lib/
+dist/
+*.tgz
+*.tsbuildinfo
+*.log
+.env
+.env.*
+.DS_Store
+tmp/

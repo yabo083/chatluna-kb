@@ -1,46 +1,84 @@
 {
   "name": "chatluna-plugin-kb",
-  "version": "0.5.0",
-  "description": "ChatLuna v2 knowledge base plugin: WeKnora REST tools, managed weknora-lite engine and WebUI install wizard",
+  "version": "3.0.0-alpha.0",
+  "description": "ChatLuna v2 纯 v2 私人知识库插件：两表存储、Worker 解析、懒索引、混合召回与多模态检索",
   "type": "module",
-  "main": "index.mjs",
+  "license": "AGPL-3.0-only",
+  "main": "./lib/index.js",
+  "types": "./src/index.ts",
   "exports": {
-    ".": "./index.mjs",
-    "./web/client.js": "./web/client.js",
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": "./client/index.ts",
     "./package.json": "./package.json"
   },
   "files": [
-    "index.mjs",
-    "src/**/*.mjs",
-    "web/**",
+    "lib",
+    "src",
+    "client",
+    "scripts",
     "README.md",
     "LICENSE"
   ],
   "engines": {
-    "node": ">=24"
-  },
-  "peerDependencies": {
-    "@chatluna/schema": ">=2.0.0-alpha.0",
-    "@chatluna/server": ">=2.0.0-alpha.0",
-    "@chatluna/tool": ">=2.0.0-alpha.0",
-    "@chatluna/ui-server": ">=2.0.0-alpha.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
+    "test": "node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@firecrawl/pdf-inspector-wasm": "1.27.2",
+    "@tabler/icons-react": "^3.54.0",
+    "cfb": "1.2.2",
+    "marked": "^18.4.0",
+    "react-router": "^8.3.0",
+    "word-extractor": "1.0.4",
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "@chatluna/schema": "2.0.0-alpha.0",
+    "@chatluna/search-text": "2.0.0-alpha.0",
+    "@chatluna/server": "2.0.0-alpha.0",
+    "@chatluna/tool": "2.0.0-alpha.0",
+    "@chatluna/ui-client": "2.0.0-alpha.0",
+    "@chatluna/ui-kit": "2.0.0-alpha.0",
+    "@chatluna/ui-server": "2.0.0-alpha.0",
+    "@chatluna/ui-storage": "2.0.0-alpha.0",
+    "@chatluna/vector": "2.0.0-alpha.0",
+    "@cordisjs/plugin-database": "4.2.0",
+    "@cordisjs/plugin-server": "^1.7.0",
+    "chatluna": "^2.0.0-alpha.0",
+    "cordis": "4.0.0-rc.12",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yabo083/chatluna-kb.git"
+  },
+  "homepage": "https://github.com/yabo083/chatluna-kb#readme",
+  "bugs": {
+    "url": "https://github.com/yabo083/chatluna-kb/issues"
   },
   "keywords": [
     "chatluna",
     "chatluna-plugin",
     "knowledge-base",
-    "weknora",
-    "rag"
-  ],
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/yabo083/chatluna-kb.git"
-  },
-  "publishConfig": {
-    "access": "public"
-  }
+    "rag",
+    "bm25",
+    "multimodal",
+    "embedding"
+  ]
 }
