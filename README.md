@@ -56,7 +56,7 @@ npm run typecheck   # 需要已安装 ChatLuna v2 工作区的 @chatluna/* peer 
 
 - 包名保持 `chatluna-plugin-kb`，沿用 `yabo083/chatluna-kb` 仓库和 `publish.yml` workflow 的 trusted publisher 绑定
 - 推送 `v*` tag 或手动触发 `workflow_dispatch` 时运行
-- workflow 具备 `id-token: write`，执行 `npm publish --provenance --access public`
+- workflow 具备 `id-token: write`，执行 `npm publish --provenance --access public`；预发布版本（版本号含 `-`）发布到 `next` dist-tag，正式版本发布到 `latest`
 - 发布前会运行 `npm run build` 与 `npm test`
 
 CI 工作流 `ci.yml` 在推送到 `v3` / `master` 分支及 PR 时执行构建与测试。
