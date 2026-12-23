@@ -28,6 +28,18 @@ export interface KbJobProgress {
   message: string | null
 }
 
+export interface KbJobThroughput {
+  itemsPerSec?: number
+  chunksPerSec?: number
+}
+
+/** One document failure carried by job progress and kept bounded in the job view. */
+export interface KbJobFailedItem {
+  docId: string
+  title?: string
+  reason: string
+}
+
 export interface KbJobView {
   id: string
   kind: KbJobKind
@@ -41,12 +53,25 @@ export interface KbJobView {
   startedAt: number | null
   finishedAt: number | null
   canCancel: boolean
+  throughput?: KbJobThroughput
+  etaMs?: number
+  failedItems?: readonly KbJobFailedItem[]
 }
 
 export interface KbJobProgressUpdate {
   current?: number
   total?: number | null
   message?: string
+  /** Monotonic chunk count processed so far, used to derive `throughput.chunksPerSec`. */
+  chunks?: number
+  /** Explicit throughput overrides; when omitted the manager derives them from elapsed time. */
+  throughput?: KbJobThroughput
+  /** Explicit ETA override in milliseconds; otherwise derived from remaining items and rate. */
+  etaMs?: number
+  /** Append one failed document to the bounded failure list. */
+  failedItem?: KbJobFailedItem
+  /** Replace the bounded failure list with this snapshot (max 50 entries kept). */
+  failedItems?: readonly KbJobFailedItem[]
 }
 
 export interface KbJobContext {
@@ -89,6 +114,10 @@ interface JobRecord {
   settled: Promise<void>
   resolveSettled: () => void
   settledDone: boolean
+  chunks: number
+  failedItems: KbJobFailedItem[]
+  throughput: KbJobThroughput | undefined
+  etaMs: number | undefined
 }
 
 interface SanitizeState {
@@ -109,9 +138,33 @@ const MAX_RESULT_KEYS = 128
 const MAX_RESULT_ARRAY = 128
 const MAX_RESULT_DEPTH = 8
 const MAX_RESULT_NODES = 4096
+const MAX_FAILED_ITEMS = 50
 
 function clip(value: string): string {
   return value.length <= MAX_TEXT_LENGTH ? value : value.slice(0, MAX_TEXT_LENGTH)
+}
+
+function roundRate(value: number): number {
+  return Math.round(Math.max(0, value) * 1000) / 1000
+}
+
+function validRate(value: number | undefined): number | undefined {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return undefined
+  return roundRate(value)
+}
+
+function normalizeFailedItem(raw: KbJobFailedItem): KbJobFailedItem | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const docId = typeof raw.docId === 'string' ? raw.docId.trim() : ''
+  if (docId === '') return undefined
+  const reasonRaw = typeof raw.reason === 'string' ? raw.reason.trim() : ''
+  const reason = clip(reasonRaw === '' ? 'failed' : reasonRaw)
+  const titleRaw = typeof raw.title === 'string' ? raw.title.trim() : ''
+  return {
+    docId: clip(docId),
+    reason,
+    ...(titleRaw === '' ? {} : { title: clip(titleRaw) })
+  }
 }
 
 function isTerminal(status: KbJobStatus): boolean {
@@ -407,7 +460,11 @@ export class KbJobManager {
       spec,
       settled,
       resolveSettled: resolve,
-      settledDone: false
+      settledDone: false,
+      chunks: 0,
+      failedItems: [],
+      throughput: undefined,
+      etaMs: undefined
     }
     this.jobs.set(id, job)
     this.queue.push(job)
@@ -615,6 +672,77 @@ export class KbJobManager {
     if (update.message !== undefined) message = clip(update.message)
     if (job.status !== 'running' || job.cancelled) return
     job.progress = { current, total, percent, message }
+    if (update.failedItems !== undefined) {
+      const next: KbJobFailedItem[] = []
+      const source = update.failedItems
+      const scanLimit = Math.min(source.length, MAX_FAILED_ITEMS * 4)
+      for (let index = 0; index < scanLimit && next.length < MAX_FAILED_ITEMS; index += 1) {
+        const raw = source[index]
+        if (raw === undefined) continue
+        const item = normalizeFailedItem(raw)
+        if (item === undefined || next.some((existing) => existing.docId === item.docId)) continue
+        next.push(item)
+      }
+      job.failedItems = next
+    }
+    if (update.failedItem !== undefined) {
+      const item = normalizeFailedItem(update.failedItem)
+      if (
+        item !== undefined &&
+        job.failedItems.length < MAX_FAILED_ITEMS &&
+        !job.failedItems.some((existing) => existing.docId === item.docId)
+      ) {
+        job.failedItems.push(item)
+      }
+    }
+    if (update.chunks !== undefined && Number.isFinite(update.chunks)) {
+      job.chunks = Math.max(job.chunks, Math.max(0, Math.trunc(update.chunks)))
+    }
+    const elapsedMs = job.startedAt === null ? 0 : Math.max(0, this.timestamp() - job.startedAt)
+    const elapsedSec = elapsedMs / 1000
+    const prior = job.throughput
+    const itemsPerSec =
+      validRate(update.throughput?.itemsPerSec) ??
+      (elapsedSec > 0 ? roundRate(current / elapsedSec) : prior?.itemsPerSec)
+    const chunksPerSec =
+      validRate(update.throughput?.chunksPerSec) ??
+      (elapsedSec > 0 && (update.chunks !== undefined || job.chunks > 0)
+        ? roundRate(job.chunks / elapsedSec)
+        : prior?.chunksPerSec)
+    if (itemsPerSec !== undefined || chunksPerSec !== undefined) {
+      job.throughput = {
+        ...(itemsPerSec === undefined ? {} : { itemsPerSec }),
+        ...(chunksPerSec === undefined ? {} : { chunksPerSec })
+      }
+    }
+    let etaMs = update.etaMs
+    if (etaMs !== undefined && (!Number.isFinite(etaMs) || etaMs < 0)) etaMs = undefined
+    if (etaMs === undefined && total !== null && total > 0) {
+      if (current >= total) etaMs = 0
+      else if (itemsPerSec !== undefined && itemsPerSec > 0) {
+        etaMs = Math.max(0, Math.round(((total - current) / itemsPerSec) * 1000))
+      }
+    }
+    if (etaMs !== undefined) job.etaMs = etaMs
+  }
+
+  private finalizeMetrics(job: JobRecord): void {
+    if (job.startedAt === null || job.finishedAt === null) return
+    const elapsedSec = Math.max(0, job.finishedAt - job.startedAt) / 1000
+    if (elapsedSec > 0) {
+      const prior = job.throughput
+      const itemsPerSec =
+        job.progress.current > 0 ? roundRate(job.progress.current / elapsedSec) : (prior?.itemsPerSec ?? 0)
+      const chunksPerSec =
+        job.chunks > 0 || prior?.chunksPerSec !== undefined
+          ? roundRate(job.chunks / elapsedSec)
+          : prior?.chunksPerSec
+      job.throughput = {
+        itemsPerSec,
+        ...(chunksPerSec === undefined ? {} : { chunksPerSec })
+      }
+    }
+    job.etaMs = 0
   }
 
   private completeJob(job: JobRecord, value: unknown): void {
@@ -629,6 +757,7 @@ export class KbJobManager {
     job.result = result
     job.status = 'completed'
     job.finishedAt = this.timestamp()
+    this.finalizeMetrics(job)
     this.finish(job)
   }
 
@@ -644,6 +773,7 @@ export class KbJobManager {
     job.error = message
     job.status = 'failed'
     job.finishedAt = this.timestamp()
+    this.finalizeMetrics(job)
     this.finish(job)
   }
 
@@ -664,6 +794,7 @@ export class KbJobManager {
     }
     job.status = 'cancelled'
     job.finishedAt = this.timestamp()
+    this.finalizeMetrics(job)
     this.finish(job)
   }
 
@@ -730,7 +861,12 @@ export class KbJobManager {
       createdAt: job.createdAt,
       startedAt: job.startedAt,
       finishedAt: job.finishedAt,
-      canCancel: job.status === 'queued' || job.status === 'running'
+      canCancel: job.status === 'queued' || job.status === 'running',
+      ...(job.throughput === undefined ? {} : { throughput: { ...job.throughput } }),
+      ...(job.etaMs === undefined ? {} : { etaMs: job.etaMs }),
+      ...(job.failedItems.length === 0
+        ? {}
+        : { failedItems: job.failedItems.map((item) => ({ ...item })) })
     }
   }
 }

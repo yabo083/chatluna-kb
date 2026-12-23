@@ -644,6 +644,7 @@ export async function apply(ctx: Context, config: KbV3Config) {
   const effectiveRerankModel = config.rerankModel.trim() === '' ? '@rerank' : config.rerankModel.trim()
   const service = new KbService({
     store,
+    parserPool,
     kbs,
     defaultKbId: config.knowledgeBaseId,
     rules: config.rules,

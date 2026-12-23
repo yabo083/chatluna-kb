@@ -3604,7 +3604,7 @@ test('rebuildVectors re-embeds stored chunks without reparsing or changing chunk
   }
 })
 
-test('rebuildVectors batches embedding calls for documents with more than sixteen chunks', async () => {
+test('rebuildVectors batches embedding calls for documents with more than thirty-two chunks', async () => {
   const batches = []
   const embed = async (texts) => {
     batches.push(texts.length)
@@ -3633,8 +3633,8 @@ test('rebuildVectors batches embedding calls for documents with more than sixtee
 
     assert.deepEqual(result, { processed: 1, failed: 0, chunks: 35 })
     assert.equal(env.vector.clearCalls, 1)
-    assert.ok(batches.length >= 3)
-    assert.ok(batches.every((size) => size >= 1 && size <= 16))
+    assert.deepEqual([...batches].sort((a, b) => b - a), [32, 3])
+    assert.ok(batches.every((size) => size >= 1 && size <= 32))
     assert.equal(batches.reduce((sum, size) => sum + size, 0), 35)
     assert.equal(env.vector.upsertCalls, initialUpserts + batches.length)
     assert.equal(env.vector.ids('kb:kb1').length, 35)
@@ -3740,8 +3740,10 @@ test('rebuildVectors records per-document failures and continues with remaining 
     const result = await env.service.rebuildVectors('kb1')
 
     assert.deepEqual(result, { processed: 1, failed: 1, chunks: goodChunks.length })
-    assert.equal(embedCalls.length, 2)
-    assert.equal(embedCalls[0], 1)
+    // One cross-doc batch attempt fails, then bad-doc and good-doc are retried in isolation.
+    assert.equal(embedCalls.length, 3)
+    assert.equal(embedCalls[0], badChunks.length + goodChunks.length)
+    assert.deepEqual(embedCalls.slice(1).sort((a, b) => a - b), [badChunks.length, goodChunks.length].sort((a, b) => a - b))
     assert.ok(warnings.some((message) => message.includes('bad-doc')))
     const badAfter = await env.store.getDocument('bad-doc')
     const badMeta = JSON.parse(badAfter.meta_json)
@@ -3954,7 +3956,7 @@ test('rebuildIndex supersedes in-flight vector sync without losing current vecto
   }
 })
 
-test('rebuildVectors splits embedding batches by the 24,000 character cap', async () => {
+test('rebuildVectors splits embedding batches by the 32,000 character cap', async () => {
   const batches = []
   const embed = async (texts) => {
     batches.push({
@@ -3995,8 +3997,8 @@ test('rebuildVectors splits embedding batches by the 24,000 character cap', asyn
     const result = await env.service.rebuildVectors('kb1')
 
     assert.deepEqual(result, { processed: 1, failed: 0, chunks: 13 })
-    assert.deepEqual(batches.map((batch) => batch.count), [6, 6, 1])
-    assert.ok(batches.every((batch) => batch.chars <= 24_000))
+    assert.deepEqual(batches.map((batch) => batch.count).sort((a, b) => b - a), [8, 5])
+    assert.ok(batches.every((batch) => batch.chars <= 32_000))
     assert.ok(batches.every((batch) => batch.maxLength <= 4000))
     assert.deepEqual(
       env.vector.ids('kb:kb1').sort(),

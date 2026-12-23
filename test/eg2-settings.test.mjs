@@ -197,7 +197,8 @@ class FakeVectorStore {
       results.push({ id, score: cosineDistance(embedding, item.embedding), payload: item.payload })
     }
     results.sort((left, right) => left.score - right.score || left.id.localeCompare(right.id))
-    return results.slice(0, options.topK ?? 10)
+    const filtered = options.filter === undefined ? results : results.filter((hit) => options.filter(hit.payload))
+    return filtered.slice(0, options.topK ?? 10)
   }
 
   async remove(ns, ids) {

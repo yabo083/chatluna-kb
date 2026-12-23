@@ -10,6 +10,7 @@ import type {
   KbDocumentUpdateRequest,
   KbDocumentUpdateResultView,
   KbDocumentsResponse,
+  KbDocKind,
   KbEditableDocumentView,
   KbEg2StatusResponse,
   KbEg2StatusView,
@@ -29,8 +30,10 @@ import type {
   KbJobStartedView,
   KbJobStatus,
   KbJobView,
+  KbMetricsView,
   KbMultimodalSearchRequest,
   KbOverviewView,
+  KbProbeResult,
   KbReparseResultView,
   KbRuleOptionsView,
   KbRuleView,
@@ -65,6 +68,10 @@ export function fetchOverview(kbId?: string, options?: { signal?: AbortSignal })
 
 export function fetchEngine(options?: { signal?: AbortSignal }): Promise<KbEngineView> {
   return request<KbEngineView>('/api/kb/engine', signalInit(options))
+}
+
+export function fetchKbMetrics(options?: { signal?: AbortSignal }): Promise<KbMetricsView> {
+  return request<KbMetricsView>('/api/kb/metrics', signalInit(options))
 }
 
 export function fetchKbSettings(options?: { signal?: AbortSignal }): Promise<KbSettingsView> {
@@ -234,12 +241,21 @@ export function saveRules(rules: readonly KbRuleView[]): Promise<KbRulesView> {
   })
 }
 
+function joinTags(tags: readonly string[] | undefined): string | undefined {
+  if (tags === undefined) return undefined
+  const normalized = tags.map((tag) => tag.trim()).filter((tag) => tag !== '')
+  return normalized.length === 0 ? undefined : normalized.join(',')
+}
+
 export function searchKb(params: {
   kbId: string
   query: string
   k?: number
   asOfDate?: string
   mode?: 'hybrid' | 'keyword'
+  folder?: string
+  kind?: KbDocKind
+  tags?: readonly string[]
   signal?: AbortSignal
 }): Promise<KbSearchResultView> {
   return request<KbSearchResultView>(
@@ -248,7 +264,32 @@ export function searchKb(params: {
       query: params.query,
       k: params.k,
       asOfDate: params.asOfDate,
-      mode: params.mode
+      mode: params.mode,
+      folder: params.folder,
+      kind: params.kind,
+      tags: joinTags(params.tags)
+    })}`,
+    params.signal === undefined ? {} : { signal: params.signal }
+  )
+}
+
+export function probeKb(params: {
+  kbId: string
+  query: string
+  asOfDate?: string
+  folder?: string
+  kind?: KbDocKind
+  tags?: readonly string[]
+  signal?: AbortSignal
+}): Promise<KbProbeResult> {
+  return request<KbProbeResult>(
+    `/api/kb/probe${queryOf({
+      kbId: params.kbId,
+      query: params.query,
+      asOfDate: params.asOfDate,
+      folder: params.folder,
+      kind: params.kind,
+      tags: joinTags(params.tags)
     })}`,
     params.signal === undefined ? {} : { signal: params.signal }
   )

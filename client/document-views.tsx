@@ -27,6 +27,7 @@ import {
 } from '@chatluna/ui-kit'
 import { useTranslate } from '@chatluna/ui-client/client'
 import {
+  IconAlertTriangle,
   IconChevronLeft,
   IconChevronRight,
   IconFileText,
@@ -42,6 +43,7 @@ import {
   IconVolume
 } from '@tabler/icons-react'
 import { formatInt, formatTime } from './format.ts'
+import { friendlyTextOr } from './friendly-error.ts'
 import type { KbDocKind, KbDocStatus, KbDocumentListView } from './types.ts'
 
 const SKELETON_COUNT = 6
@@ -213,6 +215,18 @@ function DocNameText({
   )
 }
 
+function DocFailureNote({ doc }: { doc: KbDocumentListView }) {
+  const t = useTranslate('kb')
+  if (doc.status !== 'failed') return null
+  const message = friendlyTextOr(doc.errorMessage, t, t('doclist.noFailureReason'))
+  return (
+    <p className="kb-doc-failure" title={message}>
+      <IconAlertTriangle size={13} aria-hidden="true" className="kb-doc-failure-icon" />
+      <span className="kb-doc-failure-text">{message}</span>
+    </p>
+  )
+}
+
 function ReparseButton({
   doc,
   devMode,
@@ -245,12 +259,12 @@ function ReparseButton({
       <Button
         variant="ghost"
         size="sm"
-        aria-label={t('actions.retry')}
+        aria-label={t('actions.retryParse')}
         title={t('viewer.retryHint')}
         onClick={() => onReparse(doc.id)}
       >
         <IconRefresh size={14} aria-hidden="true" />
-        {t('actions.retry')}
+        {t('actions.retryParse')}
       </Button>
     )
   }
@@ -486,6 +500,7 @@ export function DocumentListView({
                       folderFilter={folderFilter}
                     />
                   </button>
+                  <DocFailureNote doc={doc} />
                 </TableCell>
                 <TableCell>
                   <StatusPill status={doc.status} />
@@ -571,6 +586,7 @@ export function DocumentCardView({
               <StatusPill status={doc.status} />
               <Badge variant="outline">{t(`kind.${doc.kind}`)}</Badge>
             </div>
+            <DocFailureNote doc={doc} />
             <div className="kb-doc-card-meta">
               <span>{t('doclist.chunks', { count: doc.chunkCount })}</span>
               <span>{t('doclist.chars', { count: doc.charCount })}</span>

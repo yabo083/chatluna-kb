@@ -31,6 +31,7 @@ import {
   type KbSettingsRow
 } from './types.ts'
 import { folderMatches, normalizeFolderPath } from './folder-path.ts'
+import { sanitizeTags } from './tags.ts'
 import {
   assertSafeStorageId,
   extensionOf,
@@ -42,9 +43,7 @@ function metaTags(raw: string): string[] {
   try {
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return []
-    const tags: unknown = Reflect.get(parsed, 'tags')
-    if (!Array.isArray(tags)) return []
-    return tags.filter((tag): tag is string => typeof tag === 'string')
+    return sanitizeTags(Reflect.get(parsed, 'tags'))
   } catch {
     return []
   }
@@ -123,11 +122,26 @@ export interface KbBlobWriteResult {
   byteSize: number
 }
 
+function normalizedBlobExt(extOrFileName: string): string {
+  const raw = extOrFileName.includes('.') ? extensionOf(extOrFileName) : extOrFileName.replace(/^\./u, '')
+  const ext = raw.toLowerCase()
+  if (fileTypeOfExtension(ext) === undefined) {
+    throw new SecurityError('UNSUPPORTED_TYPE', `unsupported blob extension: ${ext}`)
+  }
+  return ext
+}
+
+/** Pure helper so callers can pin a content-addressed blob before writing it. */
+export function blobStorageId(sha256: string, extOrFileName: string): string {
+  return `${sha256}.${normalizedBlobExt(extOrFileName)}`
+}
+
 export class KbStore {
   readonly db: KbDatabase
   readonly blobsDir: string
   readonly now: () => number
   readonly newId: () => string
+  private readonly pinnedBlobs = new Map<string, number>()
 
   constructor(options: KbStoreOptions) {
     this.db = options.db
@@ -232,8 +246,14 @@ export class KbStore {
   }
 
   async findDuplicateDocument(kbId: string, sha256: string, kind: KbDocKind): Promise<KbDocumentRow | undefined> {
-    const rows = await this.db.get(KB_DOCUMENTS_TABLE, { kb_id: kbId })
-    return rows.find((row) => row.kb_id === kbId && row.content_sha256 === sha256 && row.kind === kind)
+    const rows = await this.db.get(KB_DOCUMENTS_TABLE, { kb_id: kbId, content_sha256: sha256 })
+    return rows.find(
+      (row) =>
+        row.kb_id === kbId &&
+        row.content_sha256 === sha256 &&
+        row.kind === kind &&
+        row.parent_doc_id === null
+    )
   }
 
   async upsertDocument(doc: KbDocumentRow): Promise<KbDocumentRow> {
@@ -472,11 +492,21 @@ export class KbStore {
     return join(this.blobsDir, assertSafeStorageId(storageId))
   }
 
+  /** In-process reference count for blobs written but not yet referenced by a document row. */
+  pinBlob(storageId: string): void {
+    if (storageId === '') return
+    this.pinnedBlobs.set(storageId, (this.pinnedBlobs.get(storageId) ?? 0) + 1)
+  }
+
+  unpinBlob(storageId: string): void {
+    if (storageId === '') return
+    const next = (this.pinnedBlobs.get(storageId) ?? 0) - 1
+    if (next <= 0) this.pinnedBlobs.delete(storageId)
+    else this.pinnedBlobs.set(storageId, next)
+  }
+
   async writeBlob(bytes: Uint8Array, extOrFileName: string): Promise<KbBlobWriteResult> {
-    const raw = extOrFileName.includes('.') ? extensionOf(extOrFileName) : extOrFileName.replace(/^\./u, '')
-    const ext = raw.toLowerCase()
-    const type = fileTypeOfExtension(ext)
-    if (type === undefined) throw new SecurityError('UNSUPPORTED_TYPE', `unsupported blob extension: ${ext}`)
+    const ext = normalizedBlobExt(extOrFileName)
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     const storageId = `${sha256}.${ext}`
     const path = join(this.blobsDir, storageId)
@@ -505,9 +535,11 @@ export class KbStore {
 
   async removeBlobIfUnreferenced(storageId: string): Promise<boolean> {
     if (storageId === '') return false
+    if ((this.pinnedBlobs.get(storageId) ?? 0) > 0) return false
     const path = this.blobPath(storageId)
     const refs = await this.db.get(KB_DOCUMENTS_TABLE, { storage_id: storageId })
     if (refs.some((row) => row.storage_id === storageId)) return false
+    if ((this.pinnedBlobs.get(storageId) ?? 0) > 0) return false
     try {
       await unlink(path)
       return true

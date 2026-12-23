@@ -531,7 +531,7 @@ settings.eg2TextUrl: Text node URL (Node A)
 settings.eg2TextUrlPlaceholder: http://127.0.0.1:18089
 settings.eg2TextUrlHint: Handles text and query embeddings; leave blank to restore the default URL.
 settings.eg2MultimodalUrl: Multimodal node URL (Node B)
-settings.eg2MultimodalUrlPlaceholder: http://127.0.0.1:18099
+settings.eg2MultimodalUrlPlaceholder: http://10.126.126.2:18099
 settings.eg2MultimodalUrlHint: Handles image, audio, and direct multimodal indexing; leave blank to restore the default URL.
 settings.eg2ApiKey: API key
 settings.eg2ApiKeyPlaceholder: Enter a new API key (leave blank to keep the current one)
@@ -826,3 +826,142 @@ onboarding.back: Back
 onboarding.next: Next
 onboarding.nextToConnect: 'Next: verify and enable'
 onboarding.stayStandard: Stay in standard mode (follow framework @embed)
+workbench.tabsLabel: Switch workbench view
+workbench.tab.documents: Documents
+workbench.tab.diagnostics: Retrieval diagnostics
+actions.retryParse: Retry parsing
+doclist.noFailureReason: No failure detail recorded
+searchPanel.title: Retrieval diagnostics
+searchPanel.hint: Calls the probe and search endpoints directly to inspect hit status, effective terms, filters, per-hit score composition, and phase timings.
+searchPanel.queryLabel: Query
+searchPanel.queryPlaceholder: Enter keywords or a question…
+searchPanel.queryRequired: Enter a query first
+searchPanel.modeLabel: Search mode
+searchPanel.mode.hybrid: Hybrid
+searchPanel.mode.keyword: Keyword
+searchPanel.folderLabel: Folder
+searchPanel.folderPlaceholder: e.g. Projects/Notes
+searchPanel.kindLabel: Document kind
+searchPanel.kindAny: Any kind
+searchPanel.tagsLabel: Tags
+searchPanel.tagsPlaceholder: Separate multiple tags with commas
+searchPanel.tagsHint: Leave blank to skip tag filtering.
+searchPanel.asOfLabel: Effective date
+searchPanel.asOfHint: Applies document validity at this date; leave blank for no date limit.
+searchPanel.search: Search
+searchPanel.searching: Searching…
+searchPanel.probe: Probe test
+searchPanel.probing: Probing…
+searchPanel.probeFailed: 'Probe failed: {message}'
+searchPanel.failed: 'Search failed: {message}'
+searchPanel.probe.title: Probe result
+searchPanel.probe.matched: Matched
+searchPanel.probe.missed: Missed
+searchPanel.probe.state.ready: Index ready
+searchPanel.probe.state.warming: Index warming
+searchPanel.probe.reason.empty_query: Empty query
+searchPanel.probe.reason.low_signal_query: Low-signal query
+searchPanel.probe.terms: Effective terms
+searchPanel.probe.matchedTerms: Matched terms
+searchPanel.probe.hitCount: Hit chunks
+searchPanel.probe.score: Best score
+searchPanel.probe.elapsed: Client elapsed
+searchPanel.probe.warmingHint: The index is not loaded yet and the probe did not wait for it; probe again after background warmup finishes.
+searchPanel.resultTitle: Search result
+searchPanel.degraded: Degraded
+searchPanel.degradedHint: A retrieval channel was unavailable; only results from available channels are included.
+searchPanel.rerankDegraded: Rerank degraded
+searchPanel.rerankDegradedNote: 'Reranking did not apply ({reason}); results stay in RRF order.'
+searchPanel.elapsed: 'Elapsed {ms}'
+searchPanel.termsLabel: Query terms
+searchPanel.noTerms: None
+searchPanel.hitCount: Hits
+searchPanel.candidates.bm25: BM25 candidates
+searchPanel.candidates.vector: Vector candidates
+searchPanel.candidates.fused: Fused candidates
+searchPanel.candidates.returned: Returned
+searchPanel.degradeReasonLabel: Degrade reason
+searchPanel.degradeReason.embed_unavailable: Embedding unavailable
+searchPanel.degradeReason.empty_query: Empty query
+searchPanel.degradeReason.vector_unavailable: Vector service unavailable
+searchPanel.timingsTitle: Phase timings
+searchPanel.timingsUnavailable: This server did not return phase timing diagnostics.
+searchPanel.timing.indexLoad: Index load
+searchPanel.timing.bm25: BM25
+searchPanel.timing.embed: Query embedding
+searchPanel.timing.vector: Vector search
+searchPanel.timing.rerank: Rerank
+searchPanel.timing.total: Total
+searchPanel.empty: No matching chunks
+searchPanel.emptyHint: Adjust the query or filters and try again.
+searchPanel.idleHint: Run a search or probe test to inspect diagnostics here.
+searchPanel.hit.bm25: BM25
+searchPanel.hit.vector: Vector
+searchPanel.hit.rrf: RRF
+searchPanel.hit.rerank: Rerank
+searchPanel.rerankReason.timeout: Timeout
+searchPanel.rerankReason.invalidResponse: Invalid response
+searchPanel.rerankReason.modelUnavailable: Model unavailable
+searchPanel.rerankReason.upstreamError: Upstream error
+searchPanel.rerankReason.circuitOpen: Circuit open
+searchPanel.rerankReason.concurrencyLimited: Concurrency limited
+searchPanel.rerankReason.degraded: Degraded
+metrics.title: Live metrics
+metrics.hint: Reads the current background queues, BM25 cache, reranker breaker, and failed document snapshots without issuing external health probes.
+metrics.refresh: Refresh metrics
+metrics.refreshing: Refreshing…
+metrics.loading: Loading metrics…
+metrics.loadFailed: 'Failed to load metrics: {message}'
+metrics.section.queues: Background queues
+metrics.section.bm25: BM25 index cache
+metrics.section.reranker: Reranker circuit state
+metrics.section.eg2: EG2 node health
+metrics.section.failedItems: Failed documents
+metrics.queue.parserPool: Parser pool
+metrics.queue.vectorSync: Vector sync
+metrics.queue.transcribe: Transcribe / recognize
+metrics.queue.multimodalDirect: Multimodal direct
+metrics.queue.enrich: Document enrichment
+metrics.queue.workers: Workers
+metrics.queue.active: Active
+metrics.queue.pending: Pending
+metrics.queue.completed: Completed
+metrics.queue.failed: Failed
+metrics.queue.dropped: Dropped
+metrics.bm25.cached: Cached knowledge bases
+metrics.bm25.cachedValue: '{cached} / {max}'
+metrics.bm25.chunks: Cached chunks
+metrics.bm25.chunksValue: '{chunks} / {max}'
+metrics.bm25.hits: Hits
+metrics.bm25.misses: Misses
+metrics.bm25.evictions: Evictions
+metrics.bm25.empty: No indexes cached yet.
+metrics.bm25.entryFacts: '{docs} docs · {chunks} chunks · {terms} terms · built in {ms} ms'
+metrics.reranker.state: Circuit state
+metrics.reranker.disabled: Reranker disabled
+metrics.reranker.state.CLOSED: Closed
+metrics.reranker.state.OPEN: Open
+metrics.reranker.state.HALF_OPEN: Half-open probe
+metrics.reranker.failures: Consecutive failures
+metrics.reranker.backoffLevel: Backoff level
+metrics.reranker.inFlight: In-flight requests
+metrics.reranker.probeInFlight: Probe in flight
+metrics.reranker.openedUntil: Open until
+metrics.reranker.lastReason: Last reason
+metrics.reranker.reason.timeout: Timeout
+metrics.reranker.reason.invalidResponse: Invalid response
+metrics.reranker.reason.modelUnavailable: Model unavailable
+metrics.reranker.reason.upstreamError: Upstream error
+metrics.reranker.reason.circuitOpen: Circuit open
+metrics.reranker.reason.concurrencyLimited: Concurrency limited
+metrics.reranker.reason.degraded: Degraded
+metrics.eg2.state: State
+metrics.eg2.disabled: EG2 disabled
+metrics.eg2.topology: Node topology
+metrics.eg2.nodeA: Node A
+metrics.eg2.nodeB: Node B
+metrics.eg2.cooldownRemaining: 'Cooling down for {seconds}s'
+metrics.failedItems.loadFailed: 'Failed to load background jobs: {message}'
+metrics.failedItems.empty: No failed documents from recent jobs.
+metrics.failedItems.unknownReason: No failure reason recorded
+metrics.failedItems.more: '{count} more not shown'

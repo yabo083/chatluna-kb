@@ -490,6 +490,32 @@ test('Node B health cache (15s), embedding network failure marks offline/cooldow
   }
 })
 
+test('Node B 4xx client errors do not trigger the offline cooldown', async () => {
+  const clock = { value: 9_100_000 }
+  const mock = createMockFetch()
+  const router = new Eg2EmbedRouter(baseRouterOptions({
+    fetchImpl: mock.fetchImpl,
+    now: () => clock.value,
+    apiKey: API_KEY
+  }))
+  try {
+    mock.state.nodeB.embed = () => jsonResponse({ error: 'bad request' }, 400)
+    const vectors = await router.embed(['doc with bad input'])
+    assert.equal(vectors.length, 1)
+    const status = router.getStatus()
+    assert.equal(status.nodeB.online, true)
+    assert.equal(status.nodeB.cooldownUntil, null)
+
+    mock.state.nodeB.embed = undefined
+    const before = mock.calls.filter((call) => call.url === `${B_URL}/v1/embeddings`).length
+    await router.embed(['next doc'])
+    const after = mock.calls.filter((call) => call.url === `${B_URL}/v1/embeddings`).length
+    assert.equal(after, before + 1, 'Node B stays eligible after a 400 client error')
+  } finally {
+    router.dispose()
+  }
+})
+
 test('probe timeout aborts within configured bound and dispose aborts in-flight requests', async () => {
   const mock = createMockFetch({ nodeB: { health: 'hang' } })
   const router = new Eg2EmbedRouter(baseRouterOptions({
@@ -930,8 +956,9 @@ test('concurrent Node A: stale timeout after newer success/probe cannot revert o
       health: 'ok',
       embed: (call) => {
         postCount += 1
-        if (postCount === 1) {
-          slowStarted.resolve()
+        // Attempt 1 and the two retries keep timing out; attempt 2 is the fast request.
+        if (postCount === 1 || postCount > 2) {
+          if (postCount === 1) slowStarted.resolve()
           return hangUntilAbort(call.signal)
         }
         return jsonResponse({ data: [{ embedding: basisVector(0) }] })
@@ -955,7 +982,7 @@ test('concurrent Node A: stale timeout after newer success/probe cannot revert o
     const status = router.getStatus()
     assert.equal(status.nodeA.online, true)
     assert.ok(status.nodeA.latencyMs !== null)
-    assert.equal(postCount, 2)
+    assert.equal(postCount, 4)
     assert.equal(mock.calls.filter((call) => call.url === `${A_URL}/health`).length, 2)
   } finally {
     router.dispose()
@@ -971,8 +998,9 @@ test('concurrent Node B: stale timeout after newer success cannot mark offline/c
       health: 'ok',
       embed: (call) => {
         postCount += 1
-        if (postCount === 1) {
-          slowStarted.resolve()
+        // Attempt 1 and the two retries keep timing out; attempt 2 is the fast request.
+        if (postCount === 1 || postCount > 2) {
+          if (postCount === 1) slowStarted.resolve()
           return hangUntilAbort(call.signal)
         }
         return jsonResponse({ data: [{ embedding: basisVector(0) }] })
@@ -995,7 +1023,7 @@ test('concurrent Node B: stale timeout after newer success cannot mark offline/c
     assert.equal(status.nodeB.online, true)
     assert.equal(status.nodeB.cooldownUntil, null)
     assert.ok(status.nodeB.latencyMs !== null)
-    assert.equal(postCount, 2)
+    assert.equal(postCount, 4)
   } finally {
     router.dispose()
   }
@@ -1048,10 +1076,8 @@ test('stale probe and stale embedding completions cannot overwrite newer state (
       health: 'ok',
       embed: (call) => {
         secondPostCount += 1
-        if (secondPostCount === 2) {
-          slowStarted.resolve()
-          return hangUntilAbort(call.signal)
-        }
+        if (secondPostCount === 2) slowStarted.resolve()
+        if (secondPostCount >= 2) return hangUntilAbort(call.signal)
         return jsonResponse({ data: [{ embedding: basisVector(0) }] })
       }
     }

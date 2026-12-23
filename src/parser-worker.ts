@@ -2129,11 +2129,18 @@ const WORKER_EXTRA_EXTS: Readonly<Record<string, true>> = {
 
 function requiresWorker(job: KbParseJob): boolean {
   const ext = resolveExt(job)
-  return IMAGE_EXTS[ext] === true ||
-    ext === 'pdf' ||
+  // Pure-image files resolve to an immediate pending_transcribe shell; never wake a worker for them.
+  return ext === 'pdf' ||
     ZIP_DOC_EXTS[ext] === true ||
     LEGACY_OFFICE_EXTS[ext] === true ||
     WORKER_EXTRA_EXTS[ext] === true
+}
+
+function exclusiveArrayBuffer(bytes: Uint8Array): ArrayBuffer | undefined {
+  const buffer = bytes.buffer
+  if (!(buffer instanceof ArrayBuffer)) return undefined
+  if (bytes.byteOffset !== 0 || bytes.byteLength !== buffer.byteLength) return undefined
+  return buffer
 }
 
 async function parseInlineJob(job: KbParseJob): Promise<ParsedDocument> {
@@ -2300,8 +2307,11 @@ export function createParserPool(options: ParserPoolOptions = {}): ParserPool {
         ...(job.ocr === true ? { ocr: true } : {})
       }
     }
+    // Transfer only caller-owned internal buffers (never borrow or detach caller data).
+    const transferBuffer = job.transferBytes === true ? exclusiveArrayBuffer(job.bytes) : undefined
     try {
-      slot.worker.postMessage(request)
+      if (transferBuffer !== undefined) slot.worker.postMessage(request, [transferBuffer])
+      else slot.worker.postMessage(request)
     } catch (error) {
       settleRunning(slot, current, () => {
         item.reject(new ParserError('PARSE_WORKER_ERROR', errorMessage(error).slice(0, 200)))

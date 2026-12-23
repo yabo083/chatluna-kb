@@ -5,11 +5,16 @@
  * 1. Lexical indexing (parse + chunks + BM25) is immediate for every text/parsed
  *    document; vectorization is decoupled and gated by runtime settings thresholds.
  * 2. Vector namespace is `kb:<kbId>`, item id `kb:<kbId>:<chunkId>`, payload
- *    `{ docId, effectiveFrom, effectiveUntil }`; cosine score is ascending.
+ *    `{ docId, kind, effectiveFrom?, effectiveUntil?, folder?, tags? }`;
+ *    cosine score is ascending. Legacy payloads with only `docId` stay valid.
  * 3. Deletion queries exact existing chunk IDs from kb_chunks before calling
  *    vector.remove; blobs are unlinked only when refcount reaches 0.
  * 4. `as_of_date` uses half-open validity: effective_from <= as_of < effective_until.
- * 5. A KB without vectors runs hybrid requests as pure BM25 (`mode: 'keyword'`,
+ *    Folder/kind/tags/as_of filters are pushed to `ctx.vector.search({ filter })`
+ *    (sort -> filter -> topK) and re-checked after retrieval.
+ * 5. Lexical indexes use a bounded LRU cache (count + chunk budget); the KB
+ *    being loaded is never evicted by its own admission.
+ * 6. A KB without vectors runs hybrid requests as pure BM25 (`mode: 'keyword'`,
  *    never degraded); real embed/vector failures on a vector-ready KB degrade
  *    with `degraded: true, reason: 'embed_unavailable'`.
  */
@@ -41,7 +46,8 @@ import {
   parseWikiLinks,
   replaceInlineImages,
   scanInlineImages,
-  stripImagePlaceholders
+  stripImagePlaceholders,
+  type ChunkDocumentResult
 } from './chunker.ts'
 import {
   buildObsidianExportFrontmatter,
@@ -63,8 +69,9 @@ import {
   type ParsedObsidianFrontmatter
 } from './obsidian.ts'
 import { folderMatches, normalizeFolderPath, summarizeFolders } from './folder-path.ts'
+import { MAX_TAG_CHARS, MAX_TAGS, sanitizeTags } from './tags.ts'
 import { validateIngestFolderPath, validateIngestSourcePath } from './ingest-paths.ts'
-import { redactSecrets, type RedactionCount } from './redact.ts'
+import { redactSecrets, type RedactionCount, type RedactionResult } from './redact.ts'
 import {
   audioStructuredContent,
   imageStructuredContent,
@@ -165,7 +172,7 @@ import {
   type SafeFetchResult
 } from './security.ts'
 import { imageDimensionsOf } from './image-dimensions.ts'
-import type { KbBlobWriteResult, KbDocumentTotals, KbStore } from './store.ts'
+import { blobStorageId, type KbBlobWriteResult, type KbDocumentTotals, type KbStore } from './store.ts'
 import {
   BLOB_DIR_NAME,
   KB_SETTINGS_DEFAULTS,
@@ -175,6 +182,8 @@ import {
   type KbAudioMeta,
   type KbBacklink,
   type KbBacklinksResult,
+  type KbBm25CacheEntryStats,
+  type KbBm25CacheStats,
   type KbCalendarItem,
   type KbChunkDraft,
   type KbChunkRow,
@@ -214,6 +223,7 @@ import {
   type KbIngestImageInput,
   type KbIngestResult,
   type KbIngestTextInput,
+  type KbIngestTimings,
   type KbIngestUrlInput,
   type KbJobStarted,
   type KbUpsertSourceInput,
@@ -221,17 +231,20 @@ import {
   type KbKbStats,
   type KbListenFunction,
   type KbMetaRow,
+  type KbMetricsView,
   type KbMultimodalQueryCode,
   type KbMultiSearchResult,
   type KbObsidianAttachmentView,
   type KbObsidianExportResponse,
   type KbOverviewView,
   type KbParseJob,
+  type KbParserPoolSource,
   type KbProbeMultiResult,
   type KbProbeMultiResultItem,
   type KbProbeResult,
   type KbRuleRow,
   type KbSearchDegradeReason,
+  type KbSearchDiagnostics,
   type KbSearchHit,
   type KbSearchResult,
   type KbSettings,
@@ -249,16 +262,18 @@ import {
 } from './types.ts'
 import { isRecord, readField } from './unknown.ts'
 import {
-  buildTextVectorPayload,
+  buildTextVectorPayloadFrom,
   buildVectorPayload,
   parseMetaJson,
   vectorItemId,
   vectorNamespace,
+  VECTOR_SYNC_PENDING_LIMIT,
   VectorSyncManager
 } from './vector-sync.ts'
 
 export { buildVectorPayload, vectorItemId, vectorNamespace }
 export { MAX_VISION_IMAGE_BYTES, MAX_VISION_PDF_BYTES }
+export type { KbBm25CacheEntryStats, KbBm25CacheStats } from './types.ts'
 
 export const KB_TOOL_PREFIX_DEFAULT = 'kb_'
 export const DEFAULT_EMBEDDING_DIM = 768
@@ -320,8 +335,6 @@ export const MAX_META_BYTES = 64 * 1024
 export const MAX_SOURCE_PATH_CHARS = 2048
 export const MAX_URL_LENGTH = 2048
 export const MAX_FILE_NAME_CHARS = 255
-const MAX_TAG_CHARS = 64
-const MAX_TAGS = 20
 const TRANSCRIBE_PENDING_LIMIT = 200
 const MAX_TRANSCRIBE_ERROR_CHARS = 300
 const MAX_MODEL_SETTING_CHARS = 200
@@ -341,14 +354,28 @@ const MAX_KB_DESCRIPTION_CHARS = 4000
 const MAX_KB_MODEL_CHARS = 512
 const MAX_KB_EMBEDDING_DIM = 65536
 const MAX_INGEST_IMAGES = 20
-const MAX_CACHED_KB_INDEXES = 6
+/** Bound pre-lock upload parse/chunk retention across concurrent ingestFile calls. */
+const MAX_CONCURRENT_INGEST_PREPARATIONS = 4
+/** Aligned with MAX_CROSS_KB_SEARCH so one global search never evicts its own working set. */
+export const MAX_CACHED_KB_INDEXES = Math.max(10, MAX_CROSS_KB_SEARCH)
+/** Total warm chunks across all cached KB indexes; bounds memory for large libraries. */
+export const MAX_CACHED_TOTAL_CHUNKS = 120_000
 const MAX_BACKLINKS = 50
 const BACKFILL_BATCH_SIZE = 50
 const BACKFILL_BATCH_TIMEOUT_MS = 30_000
+/** Keep headroom in the shared vector queue so foreground edits are not dropped. */
+const BACKFILL_PENDING_LIMIT = Math.max(1, VECTOR_SYNC_PENDING_LIMIT - BACKFILL_BATCH_SIZE)
 const READ_AROUND_DEFAULT_WINDOW = 2
 const READ_AROUND_MAX_WINDOW = 5
-const REBUILD_VECTOR_BATCH_CHUNKS = 16
-const REBUILD_VECTOR_BATCH_CHARS = 24_000
+const REBUILD_VECTOR_BATCH_CHUNKS_FALLBACK = 32
+const REBUILD_VECTOR_BATCH_CHARS_FALLBACK = 32_000
+const REBUILD_VECTOR_BATCH_CHUNKS_EG2 = 128
+const REBUILD_VECTOR_BATCH_CHARS_EG2 = 128_000
+const REBUILD_VECTOR_BATCH_CHUNKS_HARD_CAP = 256
+const REBUILD_VECTOR_PIPELINE_DEPTH = 4
+const REBUILD_VECTOR_CONCURRENCY_EG2 = 3
+const REBUILD_VECTOR_CONCURRENCY_FALLBACK = 2
+const REBUILD_VECTOR_FAILURE_LIMIT = 50
 const EMBED_TEXT_LIMIT_CHARS = 4000
 const MAX_SOURCE_KEY_CHARS = 256
 const MAX_ENRICH_PENDING = 100
@@ -388,9 +415,7 @@ function metaObject(raw: string): Record<string, unknown> {
 }
 
 function metaTags(raw: string): string[] {
-  const tags = metaObject(raw)['tags']
-  if (!Array.isArray(tags)) return []
-  return tags.filter((tag): tag is string => typeof tag === 'string')
+  return sanitizeTags(metaObject(raw)['tags'])
 }
 
 function isVectorIndexed(doc: KbDocumentRow): boolean {
@@ -1417,6 +1442,85 @@ function redactAndClip(value: string, max: number): string {
   return redacted.length > max ? redacted.slice(0, max) : redacted
 }
 
+function roundTimingMs(value: number): number {
+  return Math.round(Math.max(0, value) * 1000) / 1000
+}
+
+function createIngestClock(): IngestPhaseClock {
+  return { parseMs: 0, chunkMs: 0, dbWriteMs: 0, bm25Ms: 0 }
+}
+
+function finalizeIngestTimings(clock: IngestPhaseClock, startedAt: number): KbIngestTimings {
+  return {
+    parseMs: roundTimingMs(clock.parseMs),
+    chunkMs: roundTimingMs(clock.chunkMs),
+    dbWriteMs: roundTimingMs(clock.dbWriteMs),
+    bm25Ms: roundTimingMs(clock.bm25Ms),
+    totalMs: roundTimingMs(performance.now() - startedAt)
+  }
+}
+
+type IngestPhaseKey = keyof IngestPhaseClock
+
+async function measureIngestPhase<T>(
+  clock: IngestPhaseClock | undefined,
+  phase: IngestPhaseKey,
+  fn: () => Promise<T>
+): Promise<T> {
+  if (clock === undefined) return fn()
+  const startedAt = performance.now()
+  try {
+    return await fn()
+  } finally {
+    clock[phase] += performance.now() - startedAt
+  }
+}
+
+function measureIngestPhaseSync<T>(
+  clock: IngestPhaseClock | undefined,
+  phase: IngestPhaseKey,
+  fn: () => T
+): T {
+  if (clock === undefined) return fn()
+  const startedAt = performance.now()
+  try {
+    return fn()
+  } finally {
+    clock[phase] += performance.now() - startedAt
+  }
+}
+
+function buildSearchDiagnostics(input: {
+  startedAt: number
+  indexLoadMs: number
+  timings: { bm25Ms: number; embedMs: number; vectorMs: number; rerankMs: number }
+  counts: { bm25: number; vector: number; fused: number }
+  returned: number
+  rerankDegraded?: boolean | undefined
+  rerankReason?: string | undefined
+}): KbSearchDiagnostics {
+  const rerankDegraded = input.rerankDegraded === true
+  const rerankReason = rerankDegraded ? (input.rerankReason ?? 'degraded') : undefined
+  return {
+    timings: {
+      indexLoadMs: roundTimingMs(input.indexLoadMs),
+      bm25Ms: roundTimingMs(input.timings.bm25Ms),
+      embedMs: roundTimingMs(input.timings.embedMs),
+      vectorMs: roundTimingMs(input.timings.vectorMs),
+      rerankMs: roundTimingMs(input.timings.rerankMs),
+      totalMs: roundTimingMs(performance.now() - input.startedAt)
+    },
+    candidates: {
+      bm25: input.counts.bm25,
+      vector: input.counts.vector,
+      fused: input.counts.fused,
+      returned: input.returned
+    },
+    ...(rerankDegraded ? { rerankDegraded: true } : {}),
+    ...(rerankReason === undefined ? {} : { rerankReason })
+  }
+}
+
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
@@ -2090,6 +2194,8 @@ interface PdfVisionRunOutcome {
 
 export interface KbServiceOptions {
   store: KbStore
+  /** Live parser worker pool handle used by `/api/kb/metrics` queue telemetry. */
+  parserPool?: KbParserPoolSource | undefined
   transcribeTimeoutMs?: ((job: TranscribeQueueJob) => number) | undefined
   kbs?: readonly KbConfigEntry[] | undefined
   defaultKbId?: string | undefined
@@ -2116,6 +2222,10 @@ export interface KbServiceOptions {
   safeFetchOptions?: SafeFetchOptions | undefined
   now?: (() => number) | undefined
   logger?: KbLogger | undefined
+  /** Test/ops override for the warm KB index count budget (defaults to MAX_CACHED_KB_INDEXES). */
+  maxCachedKbIndexes?: number | undefined
+  /** Test/ops override for the warm chunk budget (defaults to MAX_CACHED_TOTAL_CHUNKS). */
+  maxCachedTotalChunks?: number | undefined
 }
 
 export interface KbSearchInput {
@@ -2195,12 +2305,48 @@ interface KbIndexCache {
   anchors: Map<string, AnchorInfo>
   /** Document-level comment-stripped chunk text for chunks that contain comments. */
   indexContents: Map<string, string>
+  /** Wall-clock build duration of the initial full load in milliseconds. */
+  buildMs: number
 }
 
 interface AnchorInfo {
   note: string
   assetIds: string[]
 }
+
+interface PreparedDocumentChunks {
+  title: string
+  fileName: string
+  docDate: string | null
+  sanitized: RedactionResult
+  chunked: ChunkDocumentResult
+}
+
+interface PreparedIngestDocument {
+  parsedContent: string
+  markdownDoc: boolean
+  frontmatter: ParsedObsidianFrontmatter
+  visibleBody: string
+  parsedDocDate: string | null
+  chunks?: PreparedDocumentChunks
+}
+
+type PreparedIndexParse =
+  | {
+      ok: true
+      fileName: string
+      mime: string
+      sourcePath: string
+      parsed: ParsedDocument
+      document?: PreparedIngestDocument
+    }
+  | {
+      ok: false
+      fileName: string
+      mime: string
+      sourcePath: string
+      error: unknown
+    }
 
 interface KbRetrievalRequest {
   kbId: string
@@ -2215,9 +2361,23 @@ interface KbRetrievalRequest {
   embedFailed?: boolean | undefined
 }
 
+interface KbRetrievalTimings {
+  bm25Ms: number
+  embedMs: number
+  vectorMs: number
+}
+
+interface KbRetrievalCounts {
+  bm25: number
+  vector: number
+  fused: number
+}
+
 interface KbRetrievalResult {
   candidates: KbCandidateHit[]
   degraded: boolean
+  timings: KbRetrievalTimings
+  counts: KbRetrievalCounts
 }
 
 interface KbRetrievalOutcome {
@@ -2225,6 +2385,26 @@ interface KbRetrievalOutcome {
   mode: 'hybrid' | 'keyword'
   candidates: KbCandidateHit[]
   degraded: boolean
+  timings: KbRetrievalTimings
+  counts: KbRetrievalCounts
+}
+
+interface KbSingleSearchOutcome {
+  hits: KbSearchHit[]
+  mode: 'hybrid' | 'keyword'
+  degraded: boolean
+  rerankDegraded?: boolean
+  rerankReason?: string
+  timings: KbRetrievalTimings & { rerankMs: number }
+  counts: KbRetrievalCounts
+}
+
+/** Mutable per-ingest phase accumulator; `totalMs` is measured against the entry timestamp. */
+interface IngestPhaseClock {
+  parseMs: number
+  chunkMs: number
+  dbWriteMs: number
+  bm25Ms: number
 }
 
 interface KbEmbedGroup {
@@ -2347,9 +2527,34 @@ interface SyntheticIndexResult {
   charCount: number
 }
 
+export interface KbRebuildVectorFailure {
+  docId: string
+  title: string
+  reason: string
+}
+
 interface RebuildHooks {
   signal?: AbortSignal | undefined
   onProgress?: ((update: KbJobProgressUpdate) => void) | undefined
+  onFailure?: ((failure: KbRebuildVectorFailure) => void) | undefined
+}
+
+interface RebuildVectorItem {
+  doc: KbDocumentRow
+  chunk: KbChunkRow
+  text: string
+}
+
+interface RebuildVectorBatch {
+  items: RebuildVectorItem[]
+}
+
+interface RebuildDocState {
+  doc: KbDocumentRow
+  totalChunks: number
+  upsertedChunks: number
+  upsertedChunkIds: string[]
+  failed: boolean
 }
 
 interface TranscribeTrackRegistration {
@@ -2396,6 +2601,11 @@ export class KbService {
   private readonly reranker: Reranker<KbRerankCandidate>
   private readonly indexCache = new Map<string, KbIndexCache>()
   private readonly cacheVersions = new Map<string, number>()
+  private readonly maxCachedKbIndexes: number
+  private readonly maxCachedTotalChunks: number
+  private bm25CacheHits = 0
+  private bm25CacheMisses = 0
+  private bm25CacheEvictions = 0
   private readonly metaRows = new Map<string, KbMetaRow>()
   private readonly configRules: ScopeRule[]
   private runtimeRules: ScopeRule[]
@@ -2416,6 +2626,9 @@ export class KbService {
   private readonly warming = new Map<string, Promise<void>>()
   private readonly loadingIndexes = new Map<string, Promise<KbIndexCache>>()
   private readonly queues = new Map<string, Promise<void>>()
+  private ingestPrepsActive = 0
+  private readonly ingestPrepWaiters: Array<() => void> = []
+  private readonly parserPool: KbParserPoolSource | undefined
   private readonly vectorSync: VectorSyncManager
   private readonly transcribeQueue: TranscribeQueue
   private readonly transcribeTimeoutOverride: ((job: TranscribeQueueJob) => number) | undefined
@@ -2439,11 +2652,15 @@ export class KbService {
   private readonly multimodalGenerations = new Map<string, number>()
   private readonly multimodalRecoveringDocs = new Set<string>()
   private readonly multimodalOverflowTasks = new Set<Promise<void>>()
+  /** Manual/legacy active handle; production code tracks concurrent jobs in `multimodalActiveDocs`. */
   private multimodalRunning: Promise<void> | undefined
-  private multimodalActiveDocId: string | undefined
+  private readonly multimodalActiveDocs = new Map<string, Promise<void>>()
+  private multimodalRecoverRunning: Promise<void> | undefined
   private multimodalRecoverQueued = false
   private multimodalRecoverActive = false
   private multimodalPendingScan: { at: number; ids: ReadonlySet<string> } | undefined
+  private backfillReservations = 0
+  private readonly backfillCapacityWaiters = new Set<() => void>()
   private orphanSuspects = new Map<string, Set<string>>()
   private orphanTimer: NodeJS.Timeout | undefined
   private orphanGcRunning = false
@@ -2468,6 +2685,7 @@ export class KbService {
     this.exact = typeof detected === 'boolean' ? detected : null
     this.exactSource = this.exact === null ? 'unknown' : 'backend'
     this.concurrency = options.concurrency ?? 2
+    this.parserPool = options.parserPool
     this.vector = options.vector
     this.embedFn = options.embed
     this.parser = options.parser ?? ((job: KbParseJob): Promise<ParsedDocument> => parseJob(job))
@@ -2477,6 +2695,16 @@ export class KbService {
     this.frameworkEmbed = options.frameworkEmbed
     this.now = options.now ?? (() => Date.now())
     this.logger = options.logger
+    const maxKbs = options.maxCachedKbIndexes
+    this.maxCachedKbIndexes =
+      typeof maxKbs === 'number' && Number.isFinite(maxKbs) && maxKbs >= 1
+        ? Math.trunc(maxKbs)
+        : MAX_CACHED_KB_INDEXES
+    const maxChunks = options.maxCachedTotalChunks
+    this.maxCachedTotalChunks =
+      typeof maxChunks === 'number' && Number.isFinite(maxChunks) && maxChunks >= 1
+        ? Math.trunc(maxChunks)
+        : MAX_CACHED_TOTAL_CHUNKS
     const patch = options.settings
     const eg2Option = options.eg2
     const eg2TextUrlDefault = defaultSettingUrl(eg2Option?.textUrl, KB_SETTINGS_DEFAULTS.eg2TextUrl)
@@ -2680,6 +2908,31 @@ export class KbService {
     return run
   }
 
+  /** FIFO bounded slot covering upload pre-lock prep through KB lock commit. */
+  private acquireIngestPrepSlot(): Promise<() => void> {
+    const { promise, resolve } = Promise.withResolvers<() => void>()
+    const grant = (): void => {
+      this.ingestPrepsActive += 1
+      let released = false
+      resolve(() => {
+        if (released) return
+        released = true
+        this.ingestPrepsActive -= 1
+        const next = this.ingestPrepWaiters.shift()
+        if (next !== undefined) next()
+      })
+    }
+    if (
+      this.ingestPrepsActive < MAX_CONCURRENT_INGEST_PREPARATIONS &&
+      this.ingestPrepWaiters.length === 0
+    ) {
+      grant()
+    } else {
+      this.ingestPrepWaiters.push(grant)
+    }
+    return promise
+  }
+
   private bumpKbVersion(kbId: string): void {
     this.cacheVersions.set(kbId, (this.cacheVersions.get(kbId) ?? 0) + 1)
   }
@@ -2692,19 +2945,85 @@ export class KbService {
   /** LRU touch: the most recently used KB moves to the end of the cache map. */
   private touchKbIndex(kbId: string): KbIndexCache | undefined {
     const cache = this.indexCache.get(kbId)
-    if (cache === undefined) return undefined
+    if (cache === undefined) {
+      this.bm25CacheMisses += 1
+      return undefined
+    }
+    this.bm25CacheHits += 1
     this.indexCache.delete(kbId)
     this.indexCache.set(kbId, cache)
     return cache
   }
 
+  private cachedTotalChunks(): number {
+    let total = 0
+    for (const cache of this.indexCache.values()) total += cache.chunks.size
+    return total
+  }
+
+  /** True when admitting `incomingChunks` for `kbId` would push the cache over either budget. */
+  private wouldExceedCacheBudget(kbId: string, incomingChunks: number): boolean {
+    let count = 0
+    let chunks = 0
+    for (const [key, cache] of this.indexCache) {
+      if (key === kbId) continue
+      count += 1
+      chunks += cache.chunks.size
+    }
+    return count + 1 > this.maxCachedKbIndexes || chunks + incomingChunks > this.maxCachedTotalChunks
+  }
+
+  /**
+   * Evict least-recently-used indexes until both budgets hold. The KB being
+   * loaded/touched is never evicted; it may alone exceed the chunk budget.
+   */
+  private enforceCacheBudget(protectKbId: string | undefined): void {
+    let total = this.cachedTotalChunks()
+    while (this.indexCache.size > this.maxCachedKbIndexes || total > this.maxCachedTotalChunks) {
+      let victim: string | undefined
+      for (const key of this.indexCache.keys()) {
+        if (key === protectKbId) continue
+        victim = key
+        break
+      }
+      if (victim === undefined) break
+      const victimCache = this.indexCache.get(victim)
+      this.indexCache.delete(victim)
+      total -= victimCache?.chunks.size ?? 0
+      this.bm25CacheEvictions += 1
+    }
+  }
+
   private storeKbIndex(kbId: string, cache: KbIndexCache): void {
     this.indexCache.delete(kbId)
     this.indexCache.set(kbId, cache)
-    while (this.indexCache.size > MAX_CACHED_KB_INDEXES) {
-      const oldest = this.indexCache.keys().next().value
-      if (oldest === undefined) break
-      this.indexCache.delete(oldest)
+    this.enforceCacheBudget(kbId)
+  }
+
+  /** Snapshot of warm lexical indexes for observability (`/api/kb/metrics`, tests). */
+  getBm25CacheStats(): KbBm25CacheStats {
+    const entries: KbBm25CacheEntryStats[] = []
+    let totalChunks = 0
+    for (const [kbId, cache] of this.indexCache) {
+      const chunkCount = cache.chunks.size
+      totalChunks += chunkCount
+      entries.push({
+        kbId,
+        docCount: cache.docs.size,
+        chunkCount,
+        termCount: cache.index.termCount,
+        lastBuildMs: cache.buildMs
+      })
+    }
+    return {
+      cachedKbs: this.indexCache.size,
+      maxCachedKbs: this.maxCachedKbIndexes,
+      totalChunks,
+      maxTotalChunks: this.maxCachedTotalChunks,
+      hits: this.bm25CacheHits,
+      misses: this.bm25CacheMisses,
+      evictions: this.bm25CacheEvictions,
+      entries
     }
   }
 
@@ -2742,6 +3061,32 @@ export class KbService {
       this.recomputeCacheAnchor(cache, prior.parent_doc_id)
     } else if (prior !== undefined && prior.kind === 'image' && prior.parent_doc_id === null) {
       this.recomputeParentsReferencingAsset(cache, prior.id)
+    }
+  }
+
+  /** Incrementally drop deleted documents/chunks from a warm KB index (cold KB just bumps version). */
+  private applyDeletionToCache(
+    kbId: string,
+    docs: readonly KbDocumentRow[],
+    chunkIds: readonly string[]
+  ): void {
+    this.multimodalPendingScan = undefined
+    const cache = this.touchKbIndex(kbId)
+    if (cache === undefined) {
+      this.bumpKbVersion(kbId)
+      return
+    }
+    for (const id of chunkIds) {
+      cache.index.remove(id)
+      cache.chunks.delete(id)
+      cache.indexContents.delete(id)
+    }
+    for (const doc of docs) {
+      this.evictCachedDoc(kbId, doc)
+      const prefix = `${doc.id}:`
+      for (const key of [...cache.anchors.keys()]) {
+        if (key.startsWith(prefix)) cache.anchors.delete(key)
+      }
     }
   }
 
@@ -3610,9 +3955,17 @@ export class KbService {
     }
   }
 
+  private multimodalActiveSlotCount(): number {
+    return (
+      this.multimodalActiveDocs.size +
+      (this.multimodalRunning === undefined ? 0 : 1) +
+      (this.multimodalRecoverActive ? 1 : 0)
+    )
+  }
+
   private async eg2PendingStatsView(): Promise<KbEg2PendingStatsView> {
     const liveDocs = new Set<string>()
-    if (this.multimodalActiveDocId !== undefined) liveDocs.add(this.multimodalActiveDocId)
+    for (const docId of this.multimodalActiveDocs.keys()) liveDocs.add(docId)
     for (const docId of this.multimodalQueuedDocs) liveDocs.add(docId)
     for (const docId of this.multimodalRecoveringDocs) liveDocs.add(docId)
     for (const docId of this.multimodalRerunDocs) liveDocs.add(docId)
@@ -3620,7 +3973,7 @@ export class KbService {
       for (const docId of await this.pendingMultimodalDocScan()) liveDocs.add(docId)
     }
     return {
-      active: this.multimodalRunning === undefined ? 0 : 1,
+      active: this.multimodalActiveSlotCount(),
       queued: this.multimodalQueue.length,
       pendingDocs: liveDocs.size,
       recoverQueued: this.multimodalRecoverQueued
@@ -4181,6 +4534,69 @@ export class KbService {
     }
   }
 
+  /**
+   * Read-only runtime diagnostics snapshot for `GET /api/kb/metrics`.
+   * Zero-latency: reads cached counters and cached EG2 node health only; never
+   * performs network probes and never exposes credentials or document content.
+   */
+  getMetrics(): KbMetricsView {
+    const parserPool = this.parserPool
+    const vectorSync = this.vectorSync.getStats()
+    const status = this.eg2Router.getStatus()
+    const topology = this.settings.eg2Topology
+    const nodeA = topology === 'single' ? status.nodeB : status.nodeA
+    const nodeB = status.nodeB
+    const now = this.now()
+    const cooldownRemainingMs =
+      nodeB.cooldownUntil === null ? 0 : Math.max(0, nodeB.cooldownUntil - now)
+    return {
+      bm25Cache: this.getBm25CacheStats(),
+      queues: {
+        parserPool: {
+          workers: parserPool?.workers ?? 0,
+          active: parserPool?.active ?? 0,
+          pending: parserPool?.pending ?? 0
+        },
+        vectorSync: {
+          activeCount: vectorSync.activeCount,
+          pendingCount: vectorSync.pendingCount,
+          completedCount: vectorSync.completedCount,
+          failedCount: vectorSync.failedCount,
+          droppedCount: vectorSync.droppedCount
+        },
+        transcribe: {
+          activeCount: this.transcribeQueue.activeCount,
+          pendingCount: this.transcribeQueue.pendingCount
+        },
+        multimodalDirect: {
+          activeCount: this.multimodalActiveSlotCount(),
+          pendingCount: this.multimodalQueue.length
+        },
+        enrich: {
+          activeCount: this.enrichActive === undefined ? 0 : 1,
+          pendingCount: this.enrichPending.size
+        }
+      },
+      reranker: this.rerankConfig.enabled ? this.reranker.snapshot() : { enabled: false },
+      eg2: {
+        enabled: this.settings.vectorEngineMode === 'eg2',
+        topology,
+        nodeA: {
+          online: nodeA.online,
+          latencyMs: nodeA.latencyMs,
+          checkedAt: nodeA.checkedAt
+        },
+        nodeB: {
+          online: nodeB.online,
+          latencyMs: nodeB.latencyMs,
+          checkedAt: nodeB.checkedAt,
+          cooldownUntil: nodeB.cooldownUntil,
+          cooldownRemainingMs
+        }
+      }
+    }
+  }
+
   // ---- ingestion ----------------------------------------------------------
 
   private async currentDoc(docId: string): Promise<KbDocumentRow | undefined> {
@@ -4325,9 +4741,12 @@ export class KbService {
     label: string,
     title: string,
     content: string,
-    docDate: string | null
+    docDate: string | null,
+    timing?: IngestPhaseClock
   ): SyntheticIndexResult {
-    const chunked = chunkDocument({ title, content, docDate })
+    const chunked = measureIngestPhaseSync(timing, 'chunkMs', () =>
+      chunkDocument({ title, content, docDate })
+    )
     const prefix = `[${label} | ${title} | ${docDate ?? ''}]`.trim()
     return {
       chunks: chunked.chunks.map((chunk) => ({ ...chunk, context_prefix: prefix })),
@@ -4341,9 +4760,10 @@ export class KbService {
     doc: KbDocumentRow,
     built: SyntheticIndexResult,
     metaBase: Record<string, unknown>,
-    options: { alreadyVectorized?: boolean; rowPatch?: Partial<KbDocumentRow> } = {}
+    options: { alreadyVectorized?: boolean; rowPatch?: Partial<KbDocumentRow>; timing?: IngestPhaseClock | undefined } = {}
   ): Promise<KbDocumentRow | undefined> {
-    const oldChunks = await this.store.listChunks(doc.id)
+    const timing = options.timing
+    const oldChunks = await measureIngestPhase(timing, 'dbWriteMs', () => this.store.listChunks(doc.id))
     const oldVectorized = isVectorIndexed(doc)
     this.vectorSync.cancelDoc(doc.kb_id, doc.id)
     let canVectorSync = false
@@ -4351,7 +4771,7 @@ export class KbService {
       if (doc.kind === 'image') {
         canVectorSync = await this.shouldAutoVectorizeKb(doc.kb_id, undefined, options.alreadyVectorized)
       } else {
-        const totals = await this.store.totals(doc.kb_id)
+        const totals = await measureIngestPhase(timing, 'dbWriteMs', () => this.store.totals(doc.kb_id))
         const projected: KbDocumentTotals = {
           docCount: totals.docCount,
           totalChars: Math.max(0, totals.totalChars - Math.max(0, doc.char_count) + built.charCount)
@@ -4367,20 +4787,26 @@ export class KbService {
     if (canVectorSync) nextMeta['vectorPending'] = true
     else delete nextMeta['vectorPending']
     const metaJson = buildMetaJson({}, [], nextMeta)
-    const chunkRows = await this.store.replaceChunks(doc.kb_id, doc.id, built.chunks, {
-      existingRows: oldChunks
-    })
-    const updated = await this.store.updateDocument(doc.id, {
-      ...options.rowPatch,
-      status: 'completed',
-      error_message: null,
-      chunk_count: chunkRows.length,
-      char_count: built.charCount,
-      toc_json: JSON.stringify(built.toc),
-      meta_json: metaJson
-    })
+    const chunkRows = await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.store.replaceChunks(doc.kb_id, doc.id, built.chunks, {
+        existingRows: oldChunks
+      })
+    )
+    const updated = await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.store.updateDocument(doc.id, {
+        ...options.rowPatch,
+        status: 'completed',
+        error_message: null,
+        chunk_count: chunkRows.length,
+        char_count: built.charCount,
+        toc_json: JSON.stringify(built.toc),
+        meta_json: metaJson
+      })
+    )
     if (updated === undefined) return undefined
-    this.applySavedDocumentToCache(doc.kb_id, oldChunks, chunkRows, updated)
+    measureIngestPhaseSync(timing, 'bm25Ms', () =>
+      this.applySavedDocumentToCache(doc.kb_id, oldChunks, chunkRows, updated)
+    )
     const removeIds = oldVectorized ? oldChunks.map((chunk) => chunk.id) : []
     this.scheduleVectorSync(doc.kb_id, doc.id, removeIds, canVectorSync)
     if (oldVectorized && !canVectorSync) this.vectorizedKbs.delete(doc.kb_id)
@@ -4392,9 +4818,11 @@ export class KbService {
   private async clearSyntheticIndex(
     doc: KbDocumentRow,
     metaBase: Record<string, unknown>,
-    rowPatch: Partial<KbDocumentRow> = {}
+    rowPatch: Partial<KbDocumentRow> = {},
+    options: { timing?: IngestPhaseClock | undefined } = {}
   ): Promise<KbDocumentRow | undefined> {
-    const oldChunks = await this.store.listChunks(doc.id)
+    const timing = options.timing
+    const oldChunks = await measureIngestPhase(timing, 'dbWriteMs', () => this.store.listChunks(doc.id))
     const oldVectorized = isVectorIndexed(doc)
     this.vectorSync.cancelDoc(doc.kb_id, doc.id)
     if (oldChunks.length > 0 && oldVectorized) {
@@ -4406,19 +4834,25 @@ export class KbService {
     delete nextMeta['multimodalPendingChunkIds']
     delete nextMeta['directMultimodal']
     delete nextMeta['embedMode']
-    const updated = await this.store.updateDocument(doc.id, {
-      ...rowPatch,
-      status: 'pending_transcribe',
-      error_message: null,
-      chunk_count: 0,
-      char_count: 0,
-      toc_json: '[]',
-      meta_json: buildMetaJson({}, [], nextMeta)
-    })
+    const updated = await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.store.updateDocument(doc.id, {
+        ...rowPatch,
+        status: 'pending_transcribe',
+        error_message: null,
+        chunk_count: 0,
+        char_count: 0,
+        toc_json: '[]',
+        meta_json: buildMetaJson({}, [], nextMeta)
+      })
+    )
     if (updated === undefined) return undefined
     if (oldChunks.length > 0) {
-      await this.store.deleteChunksByIds(oldChunks.map((chunk) => chunk.id))
-      this.applySavedDocumentToCache(doc.kb_id, oldChunks, [], updated)
+      await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.store.deleteChunksByIds(oldChunks.map((chunk) => chunk.id))
+      )
+      measureIngestPhaseSync(timing, 'bm25Ms', () =>
+        this.applySavedDocumentToCache(doc.kb_id, oldChunks, [], updated)
+      )
     } else {
       this.applyDocMetadataToCache(updated)
     }
@@ -5020,10 +5454,18 @@ export class KbService {
   }
 
   async ingestImage(input: KbIngestImageDocInput): Promise<KbIngestResult> {
+    const startedAt = performance.now()
+    const timing = createIngestClock()
     const kbId = typeof input.kbId === 'string' ? input.kbId.trim() : ''
     if (kbId === '') throw new InvalidArgumentError('kbId is required')
-    return this.enqueue(`kb:${kbId}`, async () => {
-      const loaded = await this.loadIngestImage(input, 'image')
+    const result = await this.enqueue(`kb:${kbId}`, async () => {
+      const timeDb = <T>(fn: () => Promise<T>): Promise<T> =>
+        measureIngestPhase(timing, 'dbWriteMs', fn)
+      const timeBm25 = <T>(fn: () => Promise<T>): Promise<T> =>
+        measureIngestPhase(timing, 'bm25Ms', fn)
+      const loaded = await measureIngestPhase(timing, 'parseMs', () =>
+        this.loadIngestImage(input, 'image')
+      )
       const sourcePath = input.sourcePath === undefined ? loaded.sourcePath : validateIngestSourcePath(input.sourcePath)
       const folderPath = validateIngestFolderPath(input.folderPath)
       const docDate = normalizeDateField(input.docDate, 'doc_date')
@@ -5057,10 +5499,10 @@ export class KbService {
       if (vision !== undefined) metaRecord['vision'] = vision
       if (directMode) this.markDirectMediaMeta(metaRecord)
       const metaJson = buildMetaJson({}, [], metaRecord)
-      const written = await this.store.writeBlob(loaded.bytes, loaded.ext)
+      const written = await timeDb(() => this.store.writeBlob(loaded.bytes, loaded.ext))
       let duplicate: KbDocumentRow | undefined
       try {
-        duplicate = await this.store.findDuplicateDocument(kbId, written.sha256, 'image')
+        duplicate = await timeDb(() => this.store.findDuplicateDocument(kbId, written.sha256, 'image'))
       } catch (error) {
         await this.discardOrphanBlob(written.storageId)
         throw error
@@ -5099,15 +5541,15 @@ export class KbService {
           created_at: now,
           updated_at: now
         }
-        await this.store.upsertDocument(row)
+        await timeDb(() => this.store.upsertDocument(row))
       } catch (error) {
         await this.discardOrphanBlob(written.storageId)
         throw error
       }
       if (directMode) {
         await this.ingestDirectStandaloneMedia(row, 'image')
-        await this.ensureLexicalWarm(kbId)
-        const latestDirect = (await this.currentDoc(row.id)) ?? row
+        await timeBm25(() => this.ensureLexicalWarm(kbId))
+        const latestDirect = (await timeDb(() => this.currentDoc(row.id))) ?? row
         await this.maybeQueueDirectTranscribe(latestDirect, 'image')
         return { doc: this.docListView(latestDirect), duplicate: false, indexed: latestDirect.status === 'completed' }
       }
@@ -5116,20 +5558,22 @@ export class KbService {
           '图片',
           row.title,
           imageStructuredContent(row.title, vision),
-          docDate
+          docDate,
+          timing
         )
-        await this.applySyntheticIndex(row, built, metaRecord)
-        await this.ensureLexicalWarm(kbId)
+        await this.applySyntheticIndex(row, built, metaRecord, { timing })
+        await timeBm25(() => this.ensureLexicalWarm(kbId))
         await this.maybeScheduleAutoVectorBackfill(kbId)
       } else {
-        this.invalidateKb(kbId)
+        this.applyDocMetadataToCache(row)
         if (this.autoTranscriptionEnabled('image') && row.storage_id !== '') {
-          await this.autoScheduleTranscribe((await this.currentDoc(row.id)) ?? row, 'image')
+          await this.autoScheduleTranscribe((await timeDb(() => this.currentDoc(row.id))) ?? row, 'image')
         }
       }
-      const latest = (await this.currentDoc(row.id)) ?? row
+      const latest = (await timeDb(() => this.currentDoc(row.id))) ?? row
       return { doc: this.docListView(latest), duplicate: false, indexed: latest.status === 'completed' }
     })
+    return { ...result, timings: finalizeIngestTimings(timing, startedAt) }
   }
 
   private async discardOrphanBlob(storageId: string): Promise<void> {
@@ -5437,9 +5881,11 @@ export class KbService {
     input: KbIngestTextInput,
     options: { bypassDuplicate?: boolean | undefined } = {}
   ): Promise<KbIngestResult> {
+    const startedAt = performance.now()
+    const timing = createIngestClock()
     const kbId = typeof input.kbId === 'string' ? input.kbId.trim() : ''
     if (kbId === '') throw new InvalidArgumentError('kbId is required')
-    return this.enqueue(`kb:${kbId}`, async () => {
+    const result = await this.enqueue(`kb:${kbId}`, async () => {
       const rawImages = Array.isArray(input.images) ? input.images : []
       if (rawImages.length > MAX_INGEST_IMAGES) {
         throw new InvalidArgumentError(`at most ${MAX_INGEST_IMAGES} images are allowed`)
@@ -5490,8 +5936,12 @@ export class KbService {
         preparedImages.find((image) => !image.existing)?.fileName.replace(/\.[^.]+$/u, '') ?? ''
       const title = redactedTitle?.text || fallbackCaptionTitle || fileName.replace(/\.[^.]+$/u, '') || 'Untitled'
 
-      const written = await this.store.writeBlob(bytes, ext)
-      const duplicate = await this.store.findDuplicateDocument(kbId, written.sha256, 'text')
+      const written = await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.store.writeBlob(bytes, ext)
+      )
+      const duplicate = await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.store.findDuplicateDocument(kbId, written.sha256, 'text')
+      )
       if (duplicate !== undefined && options.bypassDuplicate !== true) {
         if (onDuplicate !== 'update') {
           if (duplicate.storage_id !== written.storageId) await this.discardOrphanBlob(written.storageId)
@@ -5500,28 +5950,34 @@ export class KbService {
         const folderPath = requestedFolderPath === undefined ? duplicate.folder_path : requestedFolderPath
         const createdAssets: string[] = []
         try {
-          await this.persistPreparedImages(
-            kbId,
-            duplicate.id,
-            folderPath,
-            preparedImages,
-            { docDate, effectiveFrom, effectiveUntil },
-            createdAssets
+          await measureIngestPhase(timing, 'dbWriteMs', () =>
+            this.persistPreparedImages(
+              kbId,
+              duplicate.id,
+              folderPath,
+              preparedImages,
+              { docDate, effectiveFrom, effectiveUntil },
+              createdAssets
+            )
           )
-          const updated = await this.applyContentUpdate(duplicate, {
-            content: redactedContent.text,
-            title,
-            ...(input.fileName === undefined ? {} : { fileName }),
-            folderPath,
-            ...(input.sourcePath === undefined ? {} : { sourcePath }),
-            ...(input.docDate === undefined ? {} : { docDate }),
-            ...(input.effectiveFrom === undefined ? {} : { effectiveFrom }),
-            ...(input.effectiveUntil === undefined ? {} : { effectiveUntil }),
-            ...(tags === undefined ? {} : { tags }),
-            ...(isRecord(input.meta) ? { metaPatch: input.meta } : {})
-          })
+          const updated = await this.applyContentUpdate(
+            duplicate,
+            {
+              content: redactedContent.text,
+              title,
+              ...(input.fileName === undefined ? {} : { fileName }),
+              folderPath,
+              ...(input.sourcePath === undefined ? {} : { sourcePath }),
+              ...(input.docDate === undefined ? {} : { docDate }),
+              ...(input.effectiveFrom === undefined ? {} : { effectiveFrom }),
+              ...(input.effectiveUntil === undefined ? {} : { effectiveUntil }),
+              ...(tags === undefined ? {} : { tags }),
+              ...(isRecord(input.meta) ? { metaPatch: input.meta } : {})
+            },
+            timing
+          )
           if (written.storageId !== updated.storage_id) await this.discardOrphanBlob(written.storageId)
-          await this.ensureLexicalWarm(kbId)
+          await measureIngestPhase(timing, 'bm25Ms', () => this.ensureLexicalWarm(kbId))
           return {
             doc: this.docListView(updated),
             duplicate: true,
@@ -5573,14 +6029,16 @@ export class KbService {
       }
       const createdAssets: string[] = []
       try {
-        await this.store.upsertDocument(row)
-        await this.persistPreparedImages(
-          kbId,
-          row.id,
-          row.folder_path,
-          preparedImages,
-          { docDate, effectiveFrom, effectiveUntil },
-          createdAssets
+        await measureIngestPhase(timing, 'dbWriteMs', () => this.store.upsertDocument(row))
+        await measureIngestPhase(timing, 'dbWriteMs', () =>
+          this.persistPreparedImages(
+            kbId,
+            row.id,
+            row.folder_path,
+            preparedImages,
+            { docDate, effectiveFrom, effectiveUntil },
+            createdAssets
+          )
         )
       } catch (error) {
         for (const assetId of createdAssets) {
@@ -5604,13 +6062,13 @@ export class KbService {
       if (counts.length > 0) {
         this.info(`ingest_text redacted secrets for ${row.id}: ${counts.map((entry) => `${entry.type}=${entry.count}`).join(',')}`)
       }
-      this.invalidateKb(kbId)
-      await this.indexDocument(row, { vectorize: 'auto' })
-      await this.ensureLexicalWarm(kbId)
+      await this.indexDocument(row, { vectorize: 'auto', timing })
+      await measureIngestPhase(timing, 'bm25Ms', () => this.ensureLexicalWarm(kbId))
       await this.maybeScheduleAutoVectorBackfill(kbId)
-      const latest = (await this.currentDoc(row.id)) ?? row
+      const latest = (await measureIngestPhase(timing, 'dbWriteMs', () => this.currentDoc(row.id))) ?? row
       return { doc: this.docListView(latest), duplicate: false, indexed: latest.status === 'completed' }
     })
+    return { ...result, timings: finalizeIngestTimings(timing, startedAt) }
   }
 
   private async loadIngestAudio(
@@ -5698,18 +6156,30 @@ export class KbService {
   }
 
   async ingestAudio(input: KbIngestAudioDocInput): Promise<KbIngestResult> {
+    const startedAt = performance.now()
+    const timing = createIngestClock()
     const kbId = typeof input.kbId === 'string' ? input.kbId.trim() : ''
     if (kbId === '') throw new InvalidArgumentError('kbId is required')
-    return this.enqueue(`kb:${kbId}`, () => this.ingestAudioLocked({ ...input, kbId }))
+    const result = await this.enqueue(`kb:${kbId}`, () =>
+      this.ingestAudioLocked({ ...input, kbId }, undefined, timing)
+    )
+    return { ...result, timings: finalizeIngestTimings(timing, startedAt) }
   }
 
   private async ingestAudioLocked(
     input: KbIngestAudioDocInput,
-    preloaded?: LoadedIngestAudio
+    preloaded?: LoadedIngestAudio,
+    timing?: IngestPhaseClock
   ): Promise<KbIngestResult> {
+    const timeDb = <T>(fn: () => Promise<T>): Promise<T> =>
+      measureIngestPhase(timing, 'dbWriteMs', fn)
+    const timeBm25 = <T>(fn: () => Promise<T>): Promise<T> =>
+      measureIngestPhase(timing, 'bm25Ms', fn)
     const kbId = typeof input.kbId === 'string' ? input.kbId.trim() : ''
     if (kbId === '') throw new InvalidArgumentError('kbId is required')
-    const loaded = preloaded ?? await this.loadIngestAudio(input, 'audio')
+    const loaded = preloaded ?? await measureIngestPhase(timing, 'parseMs', () =>
+      this.loadIngestAudio(input, 'audio')
+    )
     const captionRaw = typeof input.caption === 'string' ? input.caption.trim() : ''
     validateTextLength(captionRaw, MAX_TITLE_CHARS, 'caption')
     const captionText = captionRaw === '' ? '' : redactSecrets(captionRaw).text
@@ -5758,8 +6228,8 @@ export class KbService {
     if (directAudio) this.markDirectMediaMeta(metaRecord)
     // Validate/serialize meta before writing the blob so oversized meta cannot orphan it.
     const newMetaJson = buildMetaJson({}, [], metaRecord)
-    const written = await this.store.writeBlob(loaded.bytes, loaded.ext)
-    const duplicate = await this.store.findDuplicateDocument(kbId, written.sha256, 'audio')
+    const written = await timeDb(() => this.store.writeBlob(loaded.bytes, loaded.ext))
+    const duplicate = await timeDb(() => this.store.findDuplicateDocument(kbId, written.sha256, 'audio'))
     if (duplicate !== undefined && onDuplicate !== 'update') {
       if (duplicate.storage_id !== written.storageId) await this.discardOrphanBlob(written.storageId)
       return { doc: this.docListView(duplicate), duplicate: true, indexed: duplicate.status === 'completed' }
@@ -5848,10 +6318,11 @@ export class KbService {
                 '音频',
                 title,
                 audioStructuredContent(title, nextAudio),
-                input.docDate === undefined ? duplicate.doc_date : docDate
+                input.docDate === undefined ? duplicate.doc_date : docDate,
+                timing
               )
-              updated = await this.applySyntheticIndex(duplicate, built, nextMeta, { rowPatch })
-              await this.ensureLexicalWarm(kbId)
+              updated = await this.applySyntheticIndex(duplicate, built, nextMeta, { rowPatch, timing })
+              await timeBm25(() => this.ensureLexicalWarm(kbId))
               await this.maybeScheduleAutoVectorBackfill(kbId)
             } else {
               updated = await this.clearSyntheticIndex(duplicate, nextMeta, rowPatch)
@@ -5916,15 +6387,15 @@ export class KbService {
       updated_at: now
     }
     try {
-      await this.store.upsertDocument(row)
+      await timeDb(() => this.store.upsertDocument(row))
     } catch (error) {
       await this.discardOrphanBlob(written.storageId)
       throw error
     }
     if (directAudio) {
       await this.ingestDirectStandaloneMedia(row, 'audio')
-      await this.ensureLexicalWarm(kbId)
-      const latestDirect = (await this.currentDoc(row.id)) ?? row
+      await timeBm25(() => this.ensureLexicalWarm(kbId))
+      const latestDirect = (await timeDb(() => this.currentDoc(row.id))) ?? row
       await this.maybeQueueDirectTranscribe(latestDirect, 'audio')
       return { doc: this.docListView(latestDirect), duplicate: false, indexed: latestDirect.status === 'completed' }
     }
@@ -5933,16 +6404,17 @@ export class KbService {
         '音频',
         title,
         audioStructuredContent(title, audio),
-        docDate
+        docDate,
+        timing
       )
-      await this.applySyntheticIndex(row, built, metaRecord)
-      await this.ensureLexicalWarm(kbId)
+      await this.applySyntheticIndex(row, built, metaRecord, { timing })
+      await timeBm25(() => this.ensureLexicalWarm(kbId))
       await this.maybeScheduleAutoVectorBackfill(kbId)
     } else {
-      this.invalidateKb(kbId)
+      this.applyDocMetadataToCache(row)
       await this.queuePendingAudioIfNeeded(row)
     }
-    const latest = (await this.currentDoc(row.id)) ?? row
+    const latest = (await timeDb(() => this.currentDoc(row.id))) ?? row
     return { doc: this.docListView(latest), duplicate: false, indexed: latest.status === 'completed' }
   }
 
@@ -5963,49 +6435,146 @@ export class KbService {
     await this.autoScheduleTranscribe(row, 'audio', force)
   }
 
+  /**
+   * Parse an uploaded file (including chunkDocument for image-free bodies) outside the
+   * per-KB lock so multiple files on one KB parse in parallel. Caller bytes stay intact:
+   * workers receive a clone unless they explicitly own an internal buffer.
+   */
+  private async prepareUploadParse(params: {
+    fileName: string
+    mime: string
+    sourcePath: string
+    title: string
+    docDate: string | null
+    bytes: Uint8Array
+    kind: KbDocKind
+    timing: IngestPhaseClock
+  }): Promise<PreparedIndexParse> {
+    const { fileName, mime, sourcePath, title, docDate, bytes, kind, timing } = params
+    const ext = extensionOf(fileName) || (kind === 'pdf' ? 'pdf' : 'md')
+    const selectedExtractor = this.extensionRegistry.selectExtractor({
+      ext,
+      mime,
+      ...(sourcePath === '' ? {} : { sourceUrl: sourcePath })
+    })
+    let parsed: ParsedDocument
+    const parseStartedAt = performance.now()
+    try {
+      if (selectedExtractor === undefined) {
+        const job: KbParseJob = { fileName, mime, ext, bytes, ocr: false }
+        parsed = await this.parser(job)
+      } else {
+        const job: KbParseJob = { fileName, mime, ext, bytes, ocr: false }
+        const sourceUrl = sourcePath === '' ? undefined : sourcePath
+        const raw = await runBoundedExtensionCall(
+          (callSignal) =>
+            selectedExtractor.extractor.extract(job, {
+              signal: callSignal,
+              ...(sourceUrl === undefined ? {} : { sourceUrl })
+            }),
+          selectedExtractor.timeoutMs,
+          undefined,
+          new AbortController(),
+          `extractor ${selectedExtractor.id}`
+        )
+        parsed = validateExtractedDocument(raw)
+      }
+    } catch (error) {
+      timing.parseMs += performance.now() - parseStartedAt
+      return { ok: false, fileName, mime, sourcePath, error }
+    }
+    timing.parseMs += performance.now() - parseStartedAt
+    if (parsed.status !== 'completed') {
+      return { ok: true, fileName, mime, sourcePath, parsed }
+    }
+    const chunkStartedAt = performance.now()
+    const parsedContent = parsed.content ?? ''
+    const markdownDoc = isMarkdownDocument({ file_name: fileName, mime })
+    const frontmatter = parseDocumentFrontmatter(parsedContent, markdownDoc)
+    const frontmatterMeta = frontmatter.valid ? frontmatter.meta : null
+    const visibleBody = markdownDoc ? stripObsidianComments(frontmatter.body) : frontmatter.body
+    const parsedDocDate =
+      typeof parsed.docDate === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(parsed.docDate)
+        ? parsed.docDate
+        : null
+    const resolvedDocDate = docDate ?? parsedDocDate ?? frontmatterMeta?.date ?? null
+    let chunks: PreparedDocumentChunks | undefined
+    const hasObsidianRefs =
+      scanObsidianImageRefs(frontmatter.body, { skipObsidianComments: markdownDoc }).length > 0
+    const hasInlineRefs =
+      scanInlineImages(frontmatter.body, { skipObsidianComments: markdownDoc }).length > 0
+    if (!hasObsidianRefs && !hasInlineRefs) {
+      const sanitized = redactSecrets(frontmatter.body)
+      chunks = {
+        title,
+        fileName,
+        docDate: resolvedDocDate,
+        sanitized,
+        chunked: chunkDocument({
+          title,
+          content: sanitized.text,
+          docDate: resolvedDocDate,
+          fileName
+        })
+      }
+    }
+    timing.chunkMs += performance.now() - chunkStartedAt
+    const document: PreparedIngestDocument = {
+      parsedContent,
+      markdownDoc,
+      frontmatter,
+      visibleBody,
+      parsedDocDate,
+      ...(chunks === undefined ? {} : { chunks })
+    }
+    return { ok: true, fileName, mime, sourcePath, parsed, document }
+  }
+
   async ingestFile(
     input: KbIngestFileInput,
     uploadOptions: { sourceMime?: string | undefined; sourceUrl?: string | undefined } = {}
   ): Promise<KbIngestResult> {
+    const startedAt = performance.now()
+    const timing = createIngestClock()
     const kbId = typeof input.kbId === 'string' ? input.kbId.trim() : ''
     if (kbId === '') throw new InvalidArgumentError('kbId is required')
-    return this.enqueue(`kb:${kbId}`, async () => {
-      if (typeof input.fileName !== 'string' || input.fileName.trim() === '') {
-        throw new InvalidArgumentError('fileName is required')
+    if (typeof input.fileName !== 'string' || input.fileName.trim() === '') {
+      throw new InvalidArgumentError('fileName is required')
+    }
+    validateTextLength(input.fileName, MAX_FILE_NAME_CHARS, 'fileName')
+    const rawTitle = input.title?.trim() ?? ''
+    validateTextLength(rawTitle, MAX_TITLE_CHARS, 'title')
+    const captionRaw = typeof input.caption === 'string' ? input.caption.trim() : ''
+    validateTextLength(captionRaw, MAX_TITLE_CHARS, 'caption')
+    const sourcePath = validateIngestSourcePath(input.sourcePath)
+    const validatedFolderPath = input.folderPath === undefined ? undefined : validateIngestFolderPath(input.folderPath)
+    const tags = normalizeTags(input.tags)
+    const onDuplicate = input.onDuplicate ?? 'skip'
+    if (onDuplicate !== 'skip' && onDuplicate !== 'update') {
+      throw new InvalidArgumentError('onDuplicate must be skip or update')
+    }
+    let uploadExtractor = this.extensionRegistry.extractorForExtension(extensionOf(input.fileName))
+    let resolved: ResolvedFileType | ResolvedCustomUpload
+    if (uploadExtractor !== undefined) {
+      resolved = resolveCustomUpload(input.fileName, input.bytes, uploadExtractor, true)
+    } else {
+      try {
+        resolved = assertSafeUpload(input.fileName, input.bytes)
+      } catch (error) {
+        const sourceUrl = uploadOptions.sourceUrl ?? (sourcePath !== '' ? sourcePath : undefined)
+        const fallbackExtractor = this.extensionRegistry.selectExtractor({
+          ext: extensionOf(input.fileName),
+          mime: uploadMimeFor(input.fileName, uploadOptions.sourceMime),
+          ...(sourceUrl === undefined ? {} : { sourceUrl })
+        })
+        if (fallbackExtractor === undefined) throw error
+        uploadExtractor = fallbackExtractor
+        resolved = resolveCustomUpload(input.fileName, input.bytes, fallbackExtractor, false)
       }
-      validateTextLength(input.fileName, MAX_FILE_NAME_CHARS, 'fileName')
-      const rawTitle = input.title?.trim() ?? ''
-      validateTextLength(rawTitle, MAX_TITLE_CHARS, 'title')
-      const captionRaw = typeof input.caption === 'string' ? input.caption.trim() : ''
-      validateTextLength(captionRaw, MAX_TITLE_CHARS, 'caption')
-      const sourcePath = validateIngestSourcePath(input.sourcePath)
-      const validatedFolderPath = input.folderPath === undefined ? undefined : validateIngestFolderPath(input.folderPath)
-      const tags = normalizeTags(input.tags)
-      const onDuplicate = input.onDuplicate ?? 'skip'
-      if (onDuplicate !== 'skip' && onDuplicate !== 'update') {
-        throw new InvalidArgumentError('onDuplicate must be skip or update')
-      }
-      let uploadExtractor = this.extensionRegistry.extractorForExtension(extensionOf(input.fileName))
-      let resolved: ResolvedFileType | ResolvedCustomUpload
-      if (uploadExtractor !== undefined) {
-        resolved = resolveCustomUpload(input.fileName, input.bytes, uploadExtractor, true)
-      } else {
-        try {
-          resolved = assertSafeUpload(input.fileName, input.bytes)
-        } catch (error) {
-          const sourceUrl = uploadOptions.sourceUrl ?? (sourcePath !== '' ? sourcePath : undefined)
-          const fallbackExtractor = this.extensionRegistry.selectExtractor({
-            ext: extensionOf(input.fileName),
-            mime: uploadMimeFor(input.fileName, uploadOptions.sourceMime),
-            ...(sourceUrl === undefined ? {} : { sourceUrl })
-          })
-          if (fallbackExtractor === undefined) throw error
-          uploadExtractor = fallbackExtractor
-          resolved = resolveCustomUpload(input.fileName, input.bytes, fallbackExtractor, false)
-        }
-      }
-      if (resolved.kind === 'audio') {
-        return this.ingestAudioLocked(
+    }
+    if (resolved.kind === 'audio') {
+      const result = await this.enqueue(`kb:${kbId}`, () =>
+        this.ingestAudioLocked(
           {
             kbId,
             ...(input.id === undefined ? {} : { id: input.id }),
@@ -6028,63 +6597,136 @@ export class KbService {
             ext: resolved.ext,
             mime: resolved.mime,
             sourcePath
-          }
+          },
+          timing
         )
-      }
-      const docDate = normalizeDateField(input.docDate, 'doc_date')
-      const effectiveFrom = normalizeDateField(input.effectiveFrom, 'effective_from')
-      const effectiveUntil = normalizeDateField(input.effectiveUntil, 'effective_until')
-      const looksPlainText = resolved.kind === 'text' && resolved.magic === 'text'
-      const now = this.now()
-      const captionText = captionRaw === '' ? '' : redactSecrets(captionRaw).text
-      const title = redactSecrets(rawTitle || resolved.fileName.replace(/\.[^.]+$/u, '') || resolved.fileName).text
-      const folderPath = validatedFolderPath
-      const description = prepareMediaText(input.description, MAX_VISION_DESCRIPTION_CHARS, 'description') ?? ''
-      const ocrText = prepareMediaText(input.ocrText, MAX_VISION_OCR_CHARS, 'ocrText') ?? ''
-      const metaRecord: Record<string, unknown> = {}
-      if (captionText !== '') {
-        metaRecord['caption'] = captionText
-        metaRecord['alt'] = captionText
-      }
-      const imageVision =
-        resolved.kind === 'image' && (description !== '' || ocrText !== '')
-          ? visionMetaOf({
-              description,
-              ocrText,
-              tags,
-              source: 'agent',
-              status: 'done',
-              updatedAt: now
-            })
-          : undefined
-      const directImage = resolved.kind === 'image' && imageVision === undefined && this.directMultimodalActive(kbId)
-      const directImageVision = directImage
-        ? this.directImageVisionMeta(now, { tags })
+      )
+      return { ...result, timings: finalizeIngestTimings(timing, startedAt) }
+    }
+    const releasePrep = await this.acquireIngestPrepSlot()
+    try {
+      return await this.ingestResolvedFile({
+        kbId,
+        input,
+        resolved,
+        uploadExtractor,
+        tags,
+        onDuplicate,
+        sourcePath,
+        validatedFolderPath,
+        captionRaw,
+        rawTitle,
+        startedAt,
+        timing
+      })
+    } finally {
+      releasePrep()
+    }
+  }
+
+  private async ingestResolvedFile(context: {
+    kbId: string
+    input: KbIngestFileInput
+    resolved: ResolvedFileType | ResolvedCustomUpload
+    uploadExtractor: RegisteredExtractor | undefined
+    tags: string[] | undefined
+    onDuplicate: 'skip' | 'update'
+    sourcePath: string
+    validatedFolderPath: string | undefined
+    captionRaw: string
+    rawTitle: string
+    startedAt: number
+    timing: IngestPhaseClock
+  }): Promise<KbIngestResult> {
+    const {
+      kbId,
+      input,
+      resolved,
+      uploadExtractor,
+      tags,
+      onDuplicate,
+      sourcePath,
+      validatedFolderPath,
+      captionRaw,
+      rawTitle,
+      startedAt,
+      timing
+    } = context
+    const docDate = normalizeDateField(input.docDate, 'doc_date')
+    const effectiveFrom = normalizeDateField(input.effectiveFrom, 'effective_from')
+    const effectiveUntil = normalizeDateField(input.effectiveUntil, 'effective_until')
+    const looksPlainText = resolved.kind === 'text' && resolved.magic === 'text'
+    const now = this.now()
+    const captionText = captionRaw === '' ? '' : redactSecrets(captionRaw).text
+    const title = redactSecrets(rawTitle || resolved.fileName.replace(/\.[^.]+$/u, '') || resolved.fileName).text
+    const folderPath = validatedFolderPath
+    const description = prepareMediaText(input.description, MAX_VISION_DESCRIPTION_CHARS, 'description') ?? ''
+    const ocrText = prepareMediaText(input.ocrText, MAX_VISION_OCR_CHARS, 'ocrText') ?? ''
+    const metaRecord: Record<string, unknown> = {}
+    if (captionText !== '') {
+      metaRecord['caption'] = captionText
+      metaRecord['alt'] = captionText
+    }
+    const imageVision =
+      resolved.kind === 'image' && (description !== '' || ocrText !== '')
+        ? visionMetaOf({
+            description,
+            ocrText,
+            tags,
+            source: 'agent',
+            status: 'done',
+            updatedAt: now
+          })
         : undefined
-      const rowTags = imageVision === undefined
-        ? (tags !== undefined && tags.length > 0 ? tags : undefined)
-        : mergeTags(tags ?? [], imageVision.tags ?? [])
-      if (rowTags !== undefined && rowTags.length > 0) metaRecord['tags'] = rowTags
-      if (imageVision !== undefined) metaRecord['vision'] = imageVision
-      else if (directImageVision !== undefined) metaRecord['vision'] = directImageVision
-      if (directImage) this.markDirectMediaMeta(metaRecord)
-      const metaJson = resolved.kind === 'image' ? buildMetaJson({}, [], metaRecord) : JSON.stringify(metaRecord)
-      const imageDimensions = resolved.kind === 'image' ? imageDimensionsOf(input.bytes) : undefined
-      const blobExt = uploadExtractor === undefined ? resolved.ext : 'txt'
-      const written = await this.store.writeBlob(input.bytes, blobExt)
-      let duplicate: KbDocumentRow | undefined
-      try {
-        duplicate = uploadExtractor === undefined
-          ? await this.store.findDuplicateDocument(kbId, written.sha256, resolved.kind)
-          : await this.findCustomUploadDuplicate(kbId, written.sha256)
-      } catch (error) {
-        await this.discardOrphanBlob(written.storageId)
-        throw error
-      }
+    const directImage = resolved.kind === 'image' && imageVision === undefined && this.directMultimodalActive(kbId)
+    const directImageVision = directImage
+      ? this.directImageVisionMeta(now, { tags })
+      : undefined
+    const rowTags = imageVision === undefined
+      ? (tags !== undefined && tags.length > 0 ? tags : undefined)
+      : mergeTags(tags ?? [], imageVision.tags ?? [])
+    if (rowTags !== undefined && rowTags.length > 0) metaRecord['tags'] = rowTags
+    if (imageVision !== undefined) metaRecord['vision'] = imageVision
+    else if (directImageVision !== undefined) metaRecord['vision'] = directImageVision
+    if (directImage) this.markDirectMediaMeta(metaRecord)
+    const metaJson = resolved.kind === 'image' ? buildMetaJson({}, [], metaRecord) : JSON.stringify(metaRecord)
+    const imageDimensions = resolved.kind === 'image' ? imageDimensionsOf(input.bytes) : undefined
+    const blobExt = uploadExtractor === undefined ? resolved.ext : 'txt'
+    // Pure CPU work (hash + parse/chunk) stays outside the per-KB lock.
+    const contentSha256 = createHash('sha256').update(input.bytes).digest('hex')
+    const expectedStorageId = blobStorageId(contentSha256, blobExt)
+    let preparedParse: PreparedIndexParse | undefined
+    if (resolved.kind !== 'image') {
+      preparedParse = await this.prepareUploadParse({
+        fileName: resolved.fileName,
+        mime: resolved.mime,
+        sourcePath,
+        title,
+        docDate,
+        bytes: input.bytes,
+        kind: resolved.kind,
+        timing
+      })
+    }
+    const result = await this.enqueue(`kb:${kbId}`, async () => {
+      const timeDb = <T>(fn: () => Promise<T>): Promise<T> =>
+        measureIngestPhase(timing, 'dbWriteMs', fn)
+      const timeBm25 = <T>(fn: () => Promise<T>): Promise<T> =>
+        measureIngestPhase(timing, 'bm25Ms', fn)
+      const duplicate = await timeDb(() =>
+        uploadExtractor === undefined
+          ? this.store.findDuplicateDocument(kbId, contentSha256, resolved.kind)
+          : this.findCustomUploadDuplicate(kbId, contentSha256)
+      )
       if (duplicate !== undefined && onDuplicate !== 'update') {
-        if (duplicate.storage_id !== written.storageId) await this.discardOrphanBlob(written.storageId)
         return { doc: this.docListView(duplicate), duplicate: true, indexed: duplicate.status === 'completed' }
       }
+      this.store.pinBlob(expectedStorageId)
+      let blobPinned = true
+      try {
+        const writeStartedAt = performance.now()
+        const written = await this.store.writeBlob(input.bytes, blobExt)
+        timing.dbWriteMs += performance.now() - writeStartedAt
       if (duplicate !== undefined && resolved.kind === 'image') {
         try {
           const targetFolder = folderPath === undefined ? duplicate.folder_path : folderPath
@@ -6129,20 +6771,22 @@ export class KbService {
             if (top.length > 0) nextMeta['tags'] = top
             else delete nextMeta['tags']
             this.markDirectMediaMeta(nextMeta)
-            const oldChunks = await this.store.listChunks(duplicate.id)
+            const oldChunks = await timeDb(() => this.store.listChunks(duplicate.id))
             const oldVectorized = isVectorIndexed(duplicate)
-            updated = await this.store.updateDocument(duplicate.id, {
-              ...rowPatch,
-              status: 'completed',
-              error_message: null,
-              meta_json: buildMetaJson({}, [], nextMeta)
-            })
+            updated = await timeDb(() =>
+              this.store.updateDocument(duplicate.id, {
+                ...rowPatch,
+                status: 'completed',
+                error_message: null,
+                meta_json: buildMetaJson({}, [], nextMeta)
+              })
+            )
             if (updated === undefined) throw new InvalidArgumentError('duplicate document disappeared during update')
             await this.ingestDirectStandaloneMedia(updated, 'image', {
               previousChunks: oldChunks,
               previousVectorized: oldVectorized
             })
-            await this.ensureLexicalWarm(kbId)
+            await timeBm25(() => this.ensureLexicalWarm(kbId))
           } else {
             if (input.description !== undefined || input.ocrText !== undefined || tags !== undefined) {
               const vision = visionMetaOf({
@@ -6163,24 +6807,27 @@ export class KbService {
                   '图片',
                   title,
                   imageStructuredContent(title, vision),
-                  input.docDate === undefined ? duplicate.doc_date : docDate
+                  input.docDate === undefined ? duplicate.doc_date : docDate,
+                  timing
                 )
-                updated = await this.applySyntheticIndex(duplicate, built, nextMeta, { rowPatch })
-                await this.ensureLexicalWarm(kbId)
+                updated = await this.applySyntheticIndex(duplicate, built, nextMeta, { rowPatch, timing })
+                await timeBm25(() => this.ensureLexicalWarm(kbId))
                 await this.maybeScheduleAutoVectorBackfill(kbId)
               } else {
-                updated = await this.clearSyntheticIndex(duplicate, nextMeta, rowPatch)
+                updated = await this.clearSyntheticIndex(duplicate, nextMeta, rowPatch, { timing })
               }
             } else {
               this.cancelMultimodalForDoc(duplicate.id)
-              updated = await this.store.updateDocument(duplicate.id, {
-                ...rowPatch,
-                status: duplicate.status,
-                chunk_count: duplicate.chunk_count,
-                char_count: duplicate.char_count,
-                toc_json: duplicate.toc_json,
-                meta_json: buildMetaJson({}, [], nextMeta)
-              })
+              updated = await timeDb(() =>
+                this.store.updateDocument(duplicate.id, {
+                  ...rowPatch,
+                  status: duplicate.status,
+                  chunk_count: duplicate.chunk_count,
+                  char_count: duplicate.char_count,
+                  toc_json: duplicate.toc_json,
+                  meta_json: buildMetaJson({}, [], nextMeta)
+                })
+              )
               if (updated !== undefined) {
                 this.applyDocMetadataToCache(updated)
                 if (updated.status === 'pending_transcribe' && this.autoTranscriptionEnabled('image')) {
@@ -6191,12 +6838,16 @@ export class KbService {
           }
           if (updated === undefined) throw new InvalidArgumentError('duplicate document disappeared during update')
           if (duplicate.storage_id !== '' && duplicate.storage_id !== written.storageId) {
-            await this.store.removeBlobIfUnreferenced(duplicate.storage_id)
+            await timeDb(() => this.store.removeBlobIfUnreferenced(duplicate.storage_id))
           }
-          const latest = (await this.currentDoc(duplicate.id)) ?? updated
+          const latest = (await timeDb(() => this.currentDoc(duplicate.id))) ?? updated
           await this.maybeQueueDirectTranscribe(latest, 'image')
           return { doc: this.docListView(latest), duplicate: true, updated: true, indexed: latest.status === 'completed' }
         } catch (error) {
+          if (blobPinned) {
+            blobPinned = false
+            this.store.unpinBlob(expectedStorageId)
+          }
           if (written.storageId !== duplicate.storage_id) await this.discardOrphanBlob(written.storageId)
           throw error
         }
@@ -6217,7 +6868,7 @@ export class KbService {
           }
         }
         const targetFolder = folderPath === undefined ? duplicate.folder_path : folderPath
-        const oldChunks = await this.store.listChunks(duplicate.id)
+        const oldChunks = await timeDb(() => this.store.listChunks(duplicate.id))
         const oldVectorized = isVectorIndexed(duplicate)
         const preserveVectorized =
           this.settings.vectorAutoEnabled && (oldVectorized || this.vectorizedKbs.has(kbId))
@@ -6245,28 +6896,33 @@ export class KbService {
           ...(input.effectiveFrom === undefined ? {} : { effective_from: effectiveFrom }),
           ...(input.effectiveUntil === undefined ? {} : { effective_until: effectiveUntil })
         }
-        const updated = await this.store.updateDocument(duplicate.id, patch)
+        const updated = await timeDb(() => this.store.updateDocument(duplicate.id, patch))
         if (updated === undefined) throw new InvalidArgumentError('duplicate document disappeared during update')
         if (duplicate.storage_id !== '' && duplicate.storage_id !== written.storageId) {
-          await this.store.removeBlobIfUnreferenced(duplicate.storage_id)
+          await timeDb(() => this.store.removeBlobIfUnreferenced(duplicate.storage_id))
         }
-        this.invalidateKb(kbId)
         if (resolved.kind !== 'image') {
-          await this.indexDocument(updated, { vectorize: 'auto', alreadyVectorized: preserveVectorized })
+          await this.indexDocument(updated, {
+            vectorize: 'auto',
+            alreadyVectorized: preserveVectorized,
+            bytes: input.bytes,
+            ...(preparedParse === undefined ? {} : { preparedParse }),
+            timing
+          })
           if (preserveVectorized && this.vectorizedKbs.has(kbId)) {
-            const latestDoc = await this.store.getDocument(duplicate.id)
+            const latestDoc = await timeDb(() => this.store.getDocument(duplicate.id))
             if (latestDoc === undefined || latestDoc.status !== 'completed') {
-              const docs = await this.store.listDocuments(kbId, { excludeImages: true })
+              const docs = await timeDb(() => this.store.listDocuments(kbId, { excludeImages: true }))
               if (!docs.some((doc) => doc.id !== duplicate.id && isVectorIndexed(doc))) {
                 this.vectorizedKbs.delete(kbId)
               }
             }
           }
-          await this.ensureLexicalWarm(kbId)
+          await timeBm25(() => this.ensureLexicalWarm(kbId))
           await this.maybeScheduleAutoVectorBackfill(kbId)
         }
         if (oldVectorized && !preserveVectorized) this.vectorizedKbs.delete(kbId)
-        const latest = (await this.currentDoc(duplicate.id)) ?? updated
+        const latest = (await timeDb(() => this.currentDoc(duplicate.id))) ?? updated
         return { doc: this.docListView(latest), duplicate: true, updated: true, indexed: latest.status === 'completed' }
       }
       let row: KbDocumentRow
@@ -6299,41 +6955,54 @@ export class KbService {
           created_at: now,
           updated_at: now
         }
-        await this.store.upsertDocument(row)
+        await timeDb(() => this.store.upsertDocument(row))
       } catch (error) {
+        if (blobPinned) {
+          blobPinned = false
+          this.store.unpinBlob(expectedStorageId)
+        }
         await this.discardOrphanBlob(written.storageId)
         throw error
       }
       if (resolved.kind === 'image') {
         if (directImage) {
           await this.ingestDirectStandaloneMedia(row, 'image')
-          await this.ensureLexicalWarm(kbId)
-          await this.maybeQueueDirectTranscribe((await this.currentDoc(row.id)) ?? row, 'image')
+          await timeBm25(() => this.ensureLexicalWarm(kbId))
+          await this.maybeQueueDirectTranscribe((await timeDb(() => this.currentDoc(row.id))) ?? row, 'image')
         } else if (imageVision !== undefined) {
           const built = this.buildMediaChunks(
             '图片',
             title,
             imageStructuredContent(title, imageVision),
-            docDate
+            docDate,
+            timing
           )
-          await this.applySyntheticIndex(row, built, metaRecord)
-          await this.ensureLexicalWarm(kbId)
+          await this.applySyntheticIndex(row, built, metaRecord, { timing })
+          await timeBm25(() => this.ensureLexicalWarm(kbId))
           await this.maybeScheduleAutoVectorBackfill(kbId)
         } else {
-          this.invalidateKb(kbId)
+          this.applyDocMetadataToCache(row)
           if (this.autoTranscriptionEnabled('image') && row.storage_id !== '') {
-            await this.autoScheduleTranscribe((await this.currentDoc(row.id)) ?? row, 'image')
+            await this.autoScheduleTranscribe((await timeDb(() => this.currentDoc(row.id))) ?? row, 'image')
           }
         }
       } else {
-        this.invalidateKb(kbId)
-        await this.indexDocument(row, { vectorize: 'auto' })
-        await this.ensureLexicalWarm(kbId)
+        await this.indexDocument(row, {
+          vectorize: 'auto',
+          bytes: input.bytes,
+          ...(preparedParse === undefined ? {} : { preparedParse }),
+          timing
+        })
+        await timeBm25(() => this.ensureLexicalWarm(kbId))
         await this.maybeScheduleAutoVectorBackfill(kbId)
       }
-      const latest = (await this.currentDoc(row.id)) ?? row
+      const latest = (await timeDb(() => this.currentDoc(row.id))) ?? row
       return { doc: this.docListView(latest), duplicate: false, indexed: latest.status === 'completed' }
+      } finally {
+        if (blobPinned) this.store.unpinBlob(expectedStorageId)
+      }
     })
+    return { ...result, timings: finalizeIngestTimings(timing, startedAt) }
   }
 
   async ingestZip(input: {
@@ -6364,6 +7033,9 @@ export class KbService {
     const archive = readZipDirectory(input.bytes)
     const ordered = [...archive.entries].sort((left, right) => left.name.localeCompare(right.name))
     const entries: KbZipBatchEntryView[] = []
+    const activeIngests = new Set<Promise<void>>()
+    // Identical entries commit in archive order so the first path is the canonical import.
+    const contentOrder = new Map<string, Promise<void>>()
     let imported = 0
     let updated = 0
     let duplicateCount = 0
@@ -6373,6 +7045,63 @@ export class KbService {
     const pushSkipped = (path: string, reason: string): void => {
       skipped += 1
       entries.push({ path, status: 'skipped', reason })
+    }
+    const ingestEntry = async (
+      path: string,
+      baseName: string,
+      data: Uint8Array,
+      folderPath: string
+    ): Promise<void> => {
+      try {
+        const result = await this.ingestFile({
+          kbId,
+          fileName: baseName,
+          bytes: data,
+          folderPath,
+          sourcePath: path,
+          ...(input.docDate === undefined ? {} : { docDate: input.docDate }),
+          ...(input.effectiveFrom === undefined ? {} : { effectiveFrom: input.effectiveFrom }),
+          ...(input.effectiveUntil === undefined ? {} : { effectiveUntil: input.effectiveUntil }),
+          onDuplicate
+        })
+        if (result.duplicate && result.updated === true) {
+          updated += 1
+          entries.push({
+            path,
+            title: result.doc.title,
+            docId: result.doc.id,
+            status: 'updated'
+          })
+        } else if (result.duplicate) {
+          duplicateCount += 1
+          entries.push({
+            path,
+            title: result.doc.title,
+            docId: result.doc.id,
+            status: 'duplicate'
+          })
+        } else if (result.doc.status === 'failed') {
+          failed += 1
+          entries.push({
+            path,
+            title: result.doc.title,
+            docId: result.doc.id,
+            status: 'failed',
+            reason: result.doc.errorMessage ?? friendlyErrorMessage(new Error('parse failed'))
+          })
+        } else {
+          imported += 1
+          entries.push({ path, title: result.doc.title, docId: result.doc.id, status: 'imported' })
+        }
+      } catch (error) {
+        const reason = friendlyErrorMessage(error)
+        if (error instanceof SecurityError || error instanceof InvalidArgumentError) {
+          pushSkipped(path, reason)
+        } else {
+          failed += 1
+          entries.push({ path, status: 'failed', reason })
+        }
+      }
     }
     const isAttachmentEntry = (name: string): boolean => {
       const slash = name.lastIndexOf('/')
@@ -6385,6 +7114,8 @@ export class KbService {
       (name) => isAttachmentEntry(name),
       (name) => !isAttachmentEntry(name)
     ]
+    const zipConcurrency = 3
+    let fatalError: unknown = undefined
     for (const inPhase of phases) {
       for (const entry of ordered) {
         if (entry.isDirectory) continue
@@ -6411,80 +7142,59 @@ export class KbService {
           continue
         }
         if (entry.uncompressedSize > MAX_ZIP_UNCOMPRESSED_BYTES) {
-          throw new ZipBombError('zip entry exceeds size limit')
+          fatalError = new ZipBombError('zip entry exceeds size limit')
+          break
         }
         let data: Uint8Array
         try {
           data = extractZipEntry(input.bytes, entry)
         } catch (error) {
-          if (error instanceof SecurityError && error.code === 'ZIP_BOMB') throw error
+          if (error instanceof SecurityError && error.code === 'ZIP_BOMB') {
+            fatalError = error
+            break
+          }
           if (error instanceof SecurityError) {
             pushSkipped(path, friendlyErrorMessage(error))
             continue
           }
-          throw error
+          fatalError = error
+          break
         }
         extractedTotal += data.byteLength
         if (extractedTotal > MAX_ZIP_UNCOMPRESSED_BYTES) {
-          throw new ZipBombError('zip uncompressed size exceeds limit')
+          fatalError = new ZipBombError('zip uncompressed size exceeds limit')
+          break
         }
         const slash = path.lastIndexOf('/')
         const entryDir = slash === -1 ? '' : path.slice(0, slash)
         const folderPath = normalizeFolderPath(
           baseFolder === '' ? entryDir : entryDir === '' ? baseFolder : `${baseFolder}/${entryDir}`
         )
-        try {
-          const result = await this.ingestFile({
-            kbId,
-            fileName: baseName,
-            bytes: data,
-            folderPath,
-            sourcePath: path,
-            ...(input.docDate === undefined ? {} : { docDate: input.docDate }),
-            ...(input.effectiveFrom === undefined ? {} : { effectiveFrom: input.effectiveFrom }),
-            ...(input.effectiveUntil === undefined ? {} : { effectiveUntil: input.effectiveUntil }),
-            onDuplicate
-          })
-          if (result.duplicate && result.updated === true) {
-            updated += 1
-            entries.push({
-              path,
-              title: result.doc.title,
-              docId: result.doc.id,
-              status: 'updated'
-            })
-          } else if (result.duplicate) {
-            duplicateCount += 1
-            entries.push({
-              path,
-              title: result.doc.title,
-              docId: result.doc.id,
-              status: 'duplicate'
-            })
-          } else if (result.doc.status === 'failed') {
-            failed += 1
-            entries.push({
-              path,
-              title: result.doc.title,
-              docId: result.doc.id,
-              status: 'failed',
-              reason: result.doc.errorMessage ?? friendlyErrorMessage(new Error('parse failed'))
-            })
-          } else {
-            imported += 1
-            entries.push({ path, title: result.doc.title, docId: result.doc.id, status: 'imported' })
-          }
-        } catch (error) {
-          const reason = friendlyErrorMessage(error)
-          if (error instanceof SecurityError || error instanceof InvalidArgumentError) {
-            pushSkipped(path, reason)
-          } else {
-            failed += 1
-            entries.push({ path, status: 'failed', reason })
-          }
+        while (activeIngests.size >= zipConcurrency) {
+          await Promise.race(activeIngests)
         }
+        const sha = createHash('sha256').update(data).digest('hex')
+        const predecessor = contentOrder.get(sha)
+        const gate = Promise.withResolvers<void>()
+        contentOrder.set(sha, gate.promise)
+        const tracked: Promise<void> = (async () => {
+          if (predecessor !== undefined) await predecessor
+          try {
+            await ingestEntry(path, baseName, data, folderPath)
+          } finally {
+            gate.resolve()
+          }
+        })().finally(() => {
+          activeIngests.delete(tracked)
+        })
+        activeIngests.add(tracked)
       }
+      // Attachments must be fully committed before notes resolve them.
+      await Promise.allSettled([...activeIngests])
+      if (fatalError !== undefined) break
     }
+    await Promise.allSettled([...activeIngests])
+    if (fatalError !== undefined) throw fatalError
     entries.sort((left, right) => left.path.localeCompare(right.path))
     return {
       total: entries.length,
@@ -6612,6 +7322,7 @@ export class KbService {
     this.backfillTokens.delete(kbId)
     this.backfillTasks.delete(kbId)
     for (const abort of [...this.backfillWaiters]) abort()
+    this.notifyBackfillCapacity()
   }
 
   private cancelAllBackfills(): void {
@@ -6620,51 +7331,85 @@ export class KbService {
       this.backfillGenerations.set(kbId, (this.backfillGenerations.get(kbId) ?? 0) + 1)
     }
     for (const abort of [...this.backfillWaiters]) abort()
+    this.notifyBackfillCapacity()
   }
 
-  private waitForVectorBatch(ids: readonly string[]): Promise<void> {
-    if (ids.length === 0 || this.disposed) return Promise.resolve()
-    const { promise, resolve } = Promise.withResolvers<void>()
-    {
-      const remaining = new Set(ids)
-      const handlers = new Map<string, () => void>()
-      let timer: NodeJS.Timeout | undefined
-      let finished = false
-      const finish = (): void => {
-        if (finished) return
-        finished = true
-        if (timer !== undefined) {
-          clearTimeout(timer)
-          this.backfillTimers.delete(timer)
-        }
-        for (const [id, handler] of handlers) {
-          const waiters = this.docSettleWaiters.get(id)
-          if (waiters === undefined) continue
+  /**
+   * Resolve once every listed document settled (or on timeout/cancel).
+   * Returns the ids observed as settled so callers can drop them from tracking.
+   */
+  private waitForVectorBatch(ids: readonly string[]): Promise<readonly string[]> {
+    if (ids.length === 0 || this.disposed) return Promise.resolve([])
+    const { promise, resolve } = Promise.withResolvers<readonly string[]>()
+    const unique = [...new Set(ids)]
+    const remaining = new Set(unique)
+    const settled = new Set<string>()
+    const handlers = new Map<string, () => void>()
+    let timer: NodeJS.Timeout | undefined
+    let finished = false
+    const finish = (): void => {
+      if (finished) return
+      finished = true
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        this.backfillTimers.delete(timer)
+      }
+      for (const [id, handler] of handlers) {
+        const waiters = this.docSettleWaiters.get(id)
+        if (waiters === undefined) continue
+        waiters.delete(handler)
+        if (waiters.size === 0) this.docSettleWaiters.delete(id)
+      }
+      this.backfillWaiters.delete(abort)
+      resolve([...settled])
+    }
+    const abort = (): void => finish()
+    const markSettled = (id: string): void => {
+      if (!remaining.delete(id)) return
+      settled.add(id)
+      const handler = handlers.get(id)
+      handlers.delete(id)
+      if (handler !== undefined) {
+        const waiters = this.docSettleWaiters.get(id)
+        if (waiters !== undefined) {
           waiters.delete(handler)
           if (waiters.size === 0) this.docSettleWaiters.delete(id)
         }
-        this.backfillWaiters.delete(abort)
-        resolve()
       }
-      const abort = (): void => finish()
-      for (const id of ids) {
-        const handler = (): void => {
-          remaining.delete(id)
-          if (remaining.size === 0) finish()
-        }
-        handlers.set(id, handler)
-        let waiters = this.docSettleWaiters.get(id)
-        if (waiters === undefined) {
-          waiters = new Set()
-          this.docSettleWaiters.set(id, waiters)
-        }
-        waiters.add(handler)
-      }
-      timer = setTimeout(() => finish(), BACKFILL_BATCH_TIMEOUT_MS)
-      timer.unref()
-      this.backfillTimers.add(timer)
-      this.backfillWaiters.add(abort)
+      if (remaining.size === 0) finish()
     }
+    for (const id of unique) {
+      const handler = (): void => {
+        markSettled(id)
+      }
+      handlers.set(id, handler)
+      let waiters = this.docSettleWaiters.get(id)
+      if (waiters === undefined) {
+        waiters = new Set()
+        this.docSettleWaiters.set(id, waiters)
+      }
+      waiters.add(handler)
+    }
+    timer = setTimeout(() => finish(), BACKFILL_BATCH_TIMEOUT_MS)
+    timer.unref()
+    this.backfillTimers.add(timer)
+    this.backfillWaiters.add(abort)
+    // Reconcile docs that settled before this waiter registered (fast local embeds).
+    const reconcile = async (): Promise<void> => {
+      for (const id of unique) {
+        if (finished) return
+        if (!remaining.has(id)) continue
+        let doc: KbDocumentRow | undefined
+        try {
+          doc = await this.store.getDocument(id)
+        } catch {
+          continue
+        }
+        if (finished) return
+        if (doc === undefined || metaObject(doc.meta_json)['vectorPending'] !== true) markSettled(id)
+      }
+    }
+    reconcile().catch(() => undefined)
     return promise
   }
 
@@ -6689,6 +7434,79 @@ export class KbService {
     }
   }
 
+  private notifyBackfillCapacity(): void {
+    for (const waiter of [...this.backfillCapacityWaiters]) waiter()
+  }
+
+  /** Synchronously claim one backfill queue slot; never yields between check and increment. */
+  private tryReserveBackfillSlot(): boolean {
+    if (this.disposed) return false
+    if (this.vectorSync.pendingCount + this.backfillReservations >= BACKFILL_PENDING_LIMIT) return false
+    this.backfillReservations += 1
+    return true
+  }
+
+  private releaseBackfillReservation(): void {
+    if (this.backfillReservations > 0) this.backfillReservations -= 1
+    this.notifyBackfillCapacity()
+  }
+
+  private waitForBackfillWakeup(): { promise: Promise<void>; cancel: () => void } {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    let done = false
+    const waiter = (): void => {
+      if (done) return
+      done = true
+      this.backfillCapacityWaiters.delete(waiter)
+      resolve()
+    }
+    this.backfillCapacityWaiters.add(waiter)
+    return {
+      promise,
+      cancel: () => {
+        done = true
+        this.backfillCapacityWaiters.delete(waiter)
+        resolve()
+      }
+    }
+  }
+
+  /**
+   * Wait until a backfill slot is atomically reserved (or the run is cancelled).
+   * Drains posted batches in chunks and races reservation release / cancel wakeups.
+   */
+  private async waitForBackfillCapacity(
+    posted: Set<string>,
+    isCurrent: () => boolean
+  ): Promise<boolean> {
+    for (;;) {
+      if (!isCurrent()) return false
+      const wakeup = this.waitForBackfillWakeup()
+      try {
+        if (this.tryReserveBackfillSlot()) return true
+        const waits: Promise<unknown>[] = [wakeup.promise]
+        const pendingAbort = new AbortController()
+        try {
+          const need = BACKFILL_PENDING_LIMIT - this.backfillReservations
+          if (need > 0) {
+            waits.push(this.vectorSync.waitForPendingBelow(need, pendingAbort.signal))
+          }
+          if (posted.size > 0) {
+            const chunk = [...posted].slice(0, BACKFILL_BATCH_SIZE)
+            waits.push(this.waitForVectorBatch(chunk).then(() => {
+              for (const id of chunk) posted.delete(id)
+            }))
+          }
+          await Promise.race(waits)
+        } finally {
+          pendingAbort.abort()
+        }
+      } finally {
+        wakeup.cancel()
+      }
+    }
+  }
+
   /** Bounded background scheduler that vectorizes completed docs missing vectors. */
   private scheduleAutoVectorBackfill(kbId: string): void {
     if (this.disposed || !this.settings.vectorAutoEnabled) return
@@ -6703,6 +7521,7 @@ export class KbService {
       this.backfillTokens.get(kbId) === generation
     const run = async (): Promise<void> => {
       const attempted = new Set<string>()
+      const posted = new Set<string>()
       for (;;) {
         if (!isCurrent()) return
         const docs = await this.store.listDocuments(kbId)
@@ -6718,15 +7537,38 @@ export class KbService {
         const scheduled: string[] = []
         for (const doc of batch) {
           if (!isCurrent()) return
-          attempted.add(doc.id)
-          const marked = await this.markVectorPending(doc)
-          if (marked === undefined) continue
-          this.scheduleVectorSync(kbId, doc.id, [], true)
+          if (!(await this.waitForBackfillCapacity(posted, isCurrent))) return
+          let reserved = true
+          try {
+            const marked = await this.markVectorPending(doc)
+            if (marked === undefined) {
+              attempted.add(doc.id)
+              continue
+            }
+            attempted.add(doc.id)
+            for (;;) {
+              if (!isCurrent()) return
+              if (this.scheduleVectorSync(kbId, doc.id, [], true)) {
+                this.releaseBackfillReservation()
+                reserved = false
+                break
+              }
+              // A concurrent producer filled the queue; release and wait for a fresh slot.
+              this.releaseBackfillReservation()
+              reserved = false
+              if (!(await this.waitForBackfillCapacity(posted, isCurrent))) return
+              reserved = true
+            }
+          } finally {
+            if (reserved) this.releaseBackfillReservation()
+          }
+          posted.add(doc.id)
           scheduled.push(doc.id)
           await new Promise<void>((resolve) => setImmediate(resolve))
         }
-        if (scheduled.length === 0) return
+        if (scheduled.length === 0) continue
         await this.waitForVectorBatch(scheduled)
+        for (const id of scheduled) posted.delete(id)
       }
     }
     const holder: { task: Promise<void> | undefined } = { task: undefined }
@@ -6782,10 +7624,10 @@ export class KbService {
     removeChunkIds: readonly string[],
     vectorize: boolean,
     chunkIds?: readonly string[]
-  ): void {
-    if (this.vector === undefined) return
-    if (!vectorize && removeChunkIds.length === 0) return
-    this.vectorSync.schedule({
+  ): boolean {
+    if (this.vector === undefined) return false
+    if (!vectorize && removeChunkIds.length === 0) return true
+    return this.vectorSync.schedule({
       kbId,
       docId,
       removeChunkIds,
@@ -6810,16 +7652,17 @@ export class KbService {
   private async clearDocumentDerived(
     doc: KbDocumentRow,
     options: { skipVectorRemove?: boolean; referenceText?: string } = {}
-  ): Promise<void> {
+  ): Promise<readonly string[]> {
     this.cancelMultimodalForDoc(doc.id)
     this.multimodalPendingScan = undefined
     const oldChunks = await this.store.listChunks(doc.id)
+    const oldChunkIds = oldChunks.map((chunk) => chunk.id)
     if (oldChunks.length > 0) {
       if (options.skipVectorRemove !== true && isVectorIndexed(doc)) {
-        await this.removeVectorsSafely(doc.kb_id, oldChunks.map((chunk) => chunk.id))
+        await this.removeVectorsSafely(doc.kb_id, oldChunkIds)
         this.vectorizedKbs.delete(doc.kb_id)
       }
-      await this.store.deleteChunksByIds(oldChunks.map((chunk) => chunk.id))
+      await this.store.deleteChunksByIds(oldChunkIds)
       const cache = this.indexCache.get(doc.kb_id)
       if (cache !== undefined) {
         for (const chunk of oldChunks) {
@@ -6830,7 +7673,7 @@ export class KbService {
       }
     }
     const oldChildren = await this.store.listChildAssets(doc.id)
-    if (oldChildren.length === 0) return
+    if (oldChildren.length === 0) return oldChunkIds
     const referenced = new Set<string>()
     const markdownDoc = isMarkdownDocument(doc)
     let text = options.referenceText
@@ -6863,6 +7706,7 @@ export class KbService {
       await this.store.applyDocumentDeletion(plan)
       this.evictCachedDoc(doc.kb_id, child)
     }
+    return oldChunkIds
   }
 
   private async listObsidianAssetRows(kbId: string): Promise<KbDocumentRow[]> {
@@ -7044,7 +7888,7 @@ export class KbService {
   }
 
   private cancelMultimodalForDoc(docId: string): void {
-    const active = this.multimodalActiveDocId === docId || this.multimodalRecoveringDocs.has(docId)
+    const active = this.multimodalActiveDocs.has(docId) || this.multimodalRecoveringDocs.has(docId)
     const hasWork =
       active ||
       this.multimodalQueuedDocs.has(docId) ||
@@ -7082,6 +7926,7 @@ export class KbService {
   getMultimodalQueueState(): {
     queued: number
     running: boolean
+    active: number
     recovering: boolean
     recoverQueued: boolean
     generations: number
@@ -7089,7 +7934,8 @@ export class KbService {
   } {
     return {
       queued: this.multimodalQueue.length,
-      running: this.multimodalRunning !== undefined,
+      running: this.multimodalActiveSlotCount() > 0,
+      active: this.multimodalActiveSlotCount(),
       recovering: this.multimodalRecoverActive,
       recoverQueued: this.multimodalRecoverQueued,
       generations: this.multimodalGenerations.size,
@@ -7101,12 +7947,11 @@ export class KbService {
     doc: KbDocumentRow,
     chunk: KbChunkRow,
     embedMode: 'native_multimodal' | 'combined_multimodal',
-    extra: { docKind?: KbDocKind | undefined; audioStartSec?: number | undefined; audioEndSec?: number | undefined } = {}
+    extra: { docKind?: KbDocKind | undefined; audioStartSec?: number | undefined; audioEndSec?: number | undefined } = {},
+    basePayload: KbVectorPayload = buildVectorPayload(doc)
   ): KbVectorPayload {
     return {
-      docId: doc.id,
-      effectiveFrom: doc.effective_from,
-      effectiveUntil: doc.effective_until,
+      ...basePayload,
       docKind: extra.docKind ?? doc.kind,
       chunkIndex: chunk.chunk_index,
       matchSource: 'multimodal_vector',
@@ -7142,6 +7987,7 @@ export class KbService {
       return { ok: false, offline: false, message: 'stored media blob is missing' }
     }
     const items: VectorItem[] = []
+    const basePayload = buildVectorPayload(doc)
     if (doc.kind === 'image') {
       const chunk = chunks[0]
       if (chunk === undefined) return { ok: false, offline: false, message: 'missing image anchor chunk' }
@@ -7150,7 +7996,7 @@ export class KbService {
       items.push({
         id: vectorItemId(doc.kb_id, chunk.id),
         embedding: outcome.vector,
-        payload: this.directVectorPayload(doc, chunk, 'native_multimodal')
+        payload: this.directVectorPayload(doc, chunk, 'native_multimodal', {}, basePayload)
       })
       return { ok: true, items }
     }
@@ -7178,7 +8024,7 @@ export class KbService {
           payload: this.directVectorPayload(doc, chunk, 'native_multimodal', {
             audioStartSec: plan.startSec,
             audioEndSec: plan.endSec
-          })
+          }, basePayload)
         })
       }
       return { ok: true, items }
@@ -7299,8 +8145,15 @@ export class KbService {
       char_count: 0,
       toc_json: JSON.stringify(toc)
     })
-    this.invalidateKb(row.kb_id)
-    if (indexed === undefined) return
+    if (indexed === undefined) {
+      this.applyDeletionToCache(
+        row.kb_id,
+        [row],
+        existingChunks.map((chunk) => chunk.id)
+      )
+      return
+    }
+    this.applySavedDocumentToCache(row.kb_id, existingChunks, chunks, indexed)
     if (this.vector === undefined) {
       await this.writeDocMetaNow(row.kb_id, row.id, (meta) => {
         meta['vectorIndexed'] = false
@@ -7346,15 +8199,15 @@ export class KbService {
     if (this.eg2Router.getStatus().nodeB.online === true) this.schedulePendingMultimodalRecovery()
   }
 
-  /** Queue a serial direct-combined pass for a text parent document with inline images. */
+  /** Queue a direct-combined pass for a text parent document with inline images. */
   private scheduleInlineDirect(kbId: string, docId: string): void {
     if (this.disposed) return
     if (!this.directMultimodalActive(kbId) || this.vector === undefined) return
-    if (this.multimodalQueuedDocs.has(docId) || this.multimodalActiveDocId === docId) {
+    if (this.multimodalQueuedDocs.has(docId) || this.multimodalActiveDocs.has(docId)) {
       this.multimodalRerunDocs.add(docId)
       return
     }
-    const activeSlots = this.multimodalQueue.length + (this.multimodalRunning === undefined ? 0 : 1)
+    const activeSlots = this.multimodalQueue.length + this.multimodalActiveSlotCount()
     if (activeSlots >= MAX_MULTIMODAL_QUEUE) {
       this.warn(`multimodal recovery queue full (${MAX_MULTIMODAL_QUEUE}); deferring document ${docId}`)
       this.persistInlinePendingForOverflow(kbId, docId)
@@ -7487,6 +8340,7 @@ export class KbService {
       const targets = this.inlineChildrenByChunk(chunks, children)
       if (targets.size === 0) return
       const strippedByChunkId = commentStrippedForDoc(parent, chunks)
+      const basePayload = buildVectorPayload(parent)
       const items: VectorItem[] = []
       const chunkIds: string[] = []
       let offline = false
@@ -7518,7 +8372,7 @@ export class KbService {
         items.push({
           id: vectorItemId(kbId, chunk.id),
           embedding: outcome.vector,
-          payload: this.directVectorPayload(parent, chunk, 'combined_multimodal', { docKind: 'image' })
+          payload: this.directVectorPayload(parent, chunk, 'combined_multimodal', { docKind: 'image' }, basePayload)
         })
         chunkIds.push(chunk.id)
       }
@@ -7545,12 +8399,21 @@ export class KbService {
     }
   }
 
+  /** Direct multimodal queue concurrency: 2 only while the GPU-capable Node B is online. */
+  private multimodalDirectConcurrency(): number {
+    if (this.settings.vectorEngineMode !== 'eg2') return 1
+    return this.eg2Router.getStatus().nodeB.online === true ? 2 : 1
+  }
+
   private pumpMultimodal(): void {
     if (this.disposed || this.multimodalRunning !== undefined) return
-    const job = this.multimodalQueue.shift()
-    if (job !== undefined) {
+    if (this.multimodalRecoverActive || this.multimodalRecoverRunning !== undefined) return
+    const limit = this.multimodalDirectConcurrency()
+    while (this.multimodalActiveDocs.size < limit) {
+      const job = this.multimodalQueue.shift()
+      if (job === undefined) break
+      if (this.multimodalActiveDocs.has(job.docId)) continue
       this.multimodalQueuedDocs.delete(job.docId)
-      this.multimodalActiveDocId = job.docId
       const task = this.executeInlineDirectJob(job.kbId, job.docId)
         .catch((error: unknown) => {
           if (this.disposed) return
@@ -7558,8 +8421,7 @@ export class KbService {
           this.warn(`inline multimodal embedding failed for document ${job.docId}: ${message}`)
         })
         .finally(() => {
-          this.multimodalActiveDocId = undefined
-          this.multimodalRunning = undefined
+          this.multimodalActiveDocs.delete(job.docId)
           if (this.multimodalRerunDocs.delete(job.docId) && !this.disposed) {
             this.scheduleInlineDirect(job.kbId, job.docId)
           } else {
@@ -7567,9 +8429,9 @@ export class KbService {
           }
           if (!this.disposed) this.pumpMultimodal()
         })
-      this.multimodalRunning = task
-      return
+      this.multimodalActiveDocs.set(job.docId, task)
     }
+    if (this.multimodalActiveDocs.size > 0) return
     if (this.multimodalRecoverQueued) {
       this.multimodalRecoverQueued = false
       this.multimodalRecoverActive = true
@@ -7581,11 +8443,10 @@ export class KbService {
         })
         .finally(() => {
           this.multimodalRecoverActive = false
-          this.multimodalRunning = undefined
+          this.multimodalRecoverRunning = undefined
           if (!this.disposed) this.pumpMultimodal()
         })
-      this.multimodalRunning = task
-      return
+      this.multimodalRecoverRunning = task
     }
   }
 
@@ -7606,6 +8467,14 @@ export class KbService {
         await this.multimodalRunning
         continue
       }
+      if (this.multimodalRecoverRunning !== undefined) {
+        await this.multimodalRecoverRunning
+        continue
+      }
+      if (this.multimodalActiveDocs.size > 0) {
+        await Promise.all([...this.multimodalActiveDocs.values()])
+        continue
+      }
       if (this.multimodalOverflowTasks.size > 0) {
         await Promise.all([...this.multimodalOverflowTasks])
         continue
@@ -7614,6 +8483,8 @@ export class KbService {
       this.pumpMultimodal()
       if (
         this.multimodalRunning === undefined &&
+        this.multimodalRecoverRunning === undefined &&
+        this.multimodalActiveDocs.size === 0 &&
         this.multimodalOverflowTasks.size === 0 &&
         this.multimodalQueue.length === 0 &&
         !this.multimodalRecoverQueued
@@ -7720,6 +8591,7 @@ export class KbService {
     }
     const items: VectorItem[] = []
     const resolvedIds = new Set<string>()
+    const basePayload = buildVectorPayload(doc)
     let offline = false
     for (const chunkId of pendingIds) {
       if (this.disposed || this.multimodalGenerationOf(doc.id) !== generation) return 'failed'
@@ -7756,7 +8628,7 @@ export class KbService {
       items.push({
         id: vectorItemId(doc.kb_id, chunk.id),
         embedding: outcome.vector,
-        payload: this.directVectorPayload(doc, chunk, 'combined_multimodal', { docKind: 'image' })
+        payload: this.directVectorPayload(doc, chunk, 'combined_multimodal', { docKind: 'image' }, basePayload)
       })
       resolvedIds.add(chunkId)
     }
@@ -7804,70 +8676,107 @@ export class KbService {
       vectorize?: 'auto' | 'inline' | 'none'
       alreadyVectorized?: boolean
       signal?: AbortSignal
+      bytes?: Uint8Array | undefined
+      preparedParse?: PreparedIndexParse | undefined
+      timing?: IngestPhaseClock | undefined
     } = {}
   ): Promise<void> {
     const startedAt = this.now()
     const signal = options.signal
+    const timing = options.timing
     throwIfAborted(signal)
-    await this.store.updateDocument(doc.id, { status: 'processing', error_message: null })
-    const bytes = await this.store.readBlob(doc.storage_id)
-    if (bytes === undefined) {
-      await this.store.updateDocument(doc.id, {
-        status: 'failed',
-        error_message: 'stored blob is missing',
-        updated_at: startedAt
-      })
-      return
-    }
+    await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.store.updateDocument(doc.id, { status: 'processing', error_message: null })
+    )
     const ext = extensionOf(doc.file_name) || (doc.kind === 'pdf' ? 'pdf' : 'md')
-    const job: KbParseJob = {
-      fileName: doc.file_name,
-      mime: doc.mime,
-      ext,
-      bytes,
-      ocr: false
-    }
     const selectedExtractor = this.extensionRegistry.selectExtractor({
       ext,
       mime: doc.mime,
       ...(doc.source_path === '' ? {} : { sourceUrl: doc.source_path })
     })
+    const preparedParse = options.preparedParse
+    const matchedPrepared =
+      preparedParse !== undefined &&
+      preparedParse.fileName === doc.file_name &&
+      preparedParse.mime === doc.mime &&
+      preparedParse.sourcePath === doc.source_path
+        ? preparedParse
+        : undefined
     let parsed: ParsedDocument
+    let usedPreparedDoc: PreparedIngestDocument | undefined
     try {
-      if (selectedExtractor === undefined) {
-        parsed = await this.parser(job)
+      if (matchedPrepared !== undefined) {
+        if (!matchedPrepared.ok) throw matchedPrepared.error
+        parsed = matchedPrepared.parsed
+        usedPreparedDoc = matchedPrepared.document
       } else {
-        const sourceUrl = doc.source_path === '' ? undefined : doc.source_path
-        const raw = await runBoundedExtensionCall(
-          (callSignal) =>
-            selectedExtractor.extractor.extract(job, {
-              signal: callSignal,
-              ...(sourceUrl === undefined ? {} : { sourceUrl })
-            }),
-          selectedExtractor.timeoutMs,
-          signal,
-          new AbortController(),
-          `extractor ${selectedExtractor.id}`
-        )
-        parsed = validateExtractedDocument(raw)
+        const rawBytes = options.bytes ?? (await this.store.readBlob(doc.storage_id))
+        if (rawBytes === undefined) {
+          const failedDoc = await this.store.updateDocument(doc.id, {
+            status: 'failed',
+            error_message: 'stored blob is missing',
+            updated_at: startedAt
+          })
+          if (failedDoc !== undefined) this.applyDocMetadataToCache(failedDoc)
+          else this.invalidateKb(doc.kb_id)
+          return
+        }
+        const ownedBytes = options.bytes === undefined
+        if (selectedExtractor === undefined) {
+          const job: KbParseJob = {
+            fileName: doc.file_name,
+            mime: doc.mime,
+            ext,
+            bytes: rawBytes,
+            ocr: false,
+            ...(ownedBytes ? { transferBytes: true } : {})
+          }
+          parsed = await measureIngestPhase(timing, 'parseMs', () => this.parser(job))
+        } else {
+          const job: KbParseJob = {
+            fileName: doc.file_name,
+            mime: doc.mime,
+            ext,
+            bytes: rawBytes,
+            ocr: false
+          }
+          const sourceUrl = doc.source_path === '' ? undefined : doc.source_path
+          const raw = await measureIngestPhase(timing, 'parseMs', () =>
+            runBoundedExtensionCall(
+              (callSignal) =>
+                selectedExtractor.extractor.extract(job, {
+                  signal: callSignal,
+                  ...(sourceUrl === undefined ? {} : { sourceUrl })
+                }),
+              selectedExtractor.timeoutMs,
+              signal,
+              new AbortController(),
+              `extractor ${selectedExtractor.id}`
+            )
+          )
+          parsed = validateExtractedDocument(raw)
+        }
       }
     } catch (error) {
       if (signal?.aborted === true) {
-        await this.store.updateDocument(doc.id, { status: doc.status, error_message: doc.error_message })
-        this.invalidateKb(doc.kb_id)
+        const restored = await this.store.updateDocument(doc.id, { status: doc.status, error_message: doc.error_message })
+        if (restored !== undefined) this.applyDocMetadataToCache(restored)
+        else this.invalidateKb(doc.kb_id)
         throw abortError()
       }
       const message = friendlyErrorMessage(error)
-      await this.store.updateDocument(doc.id, {
+      const failed = await this.store.updateDocument(doc.id, {
         status: 'failed',
         error_message: clipText(message, 300)
       })
-      this.invalidateKb(doc.kb_id)
+      if (failed !== undefined) this.applyDocMetadataToCache(failed)
+      else this.invalidateKb(doc.kb_id)
       return
     }
     if (signal?.aborted === true) {
-      await this.store.updateDocument(doc.id, { status: doc.status, error_message: doc.error_message })
-      this.invalidateKb(doc.kb_id)
+      const restored = await this.store.updateDocument(doc.id, { status: doc.status, error_message: doc.error_message })
+      if (restored !== undefined) this.applyDocMetadataToCache(restored)
+      else this.invalidateKb(doc.kb_id)
       throw abortError()
     }
     if (parsed.status === 'pending_transcribe') {
@@ -7888,7 +8797,8 @@ export class KbService {
         chunk_count: 0,
         meta_json: JSON.stringify(pendingMeta)
       })
-      this.invalidateKb(doc.kb_id)
+      if (pendingDoc !== undefined) this.applyDocMetadataToCache(pendingDoc)
+      else this.invalidateKb(doc.kb_id)
       if (
         pendingDoc !== undefined &&
         pendingDoc.kind === 'pdf' &&
@@ -7902,23 +8812,32 @@ export class KbService {
     }
     if (parsed.status === 'failed') {
       const message = friendlyErrorMessage(parsed.errorMessage ?? 'parse failed')
-      await this.store.updateDocument(doc.id, {
+      const failed = await this.store.updateDocument(doc.id, {
         status: 'failed',
         error_message: clipText(message, 300)
       })
-      this.invalidateKb(doc.kb_id)
+      if (failed !== undefined) this.applyDocMetadataToCache(failed)
+      else this.invalidateKb(doc.kb_id)
       return
     }
-    const parsedContent = parsed.content ?? ''
-    const markdownDoc = isMarkdownDocument(doc)
-    const frontmatter = parseDocumentFrontmatter(parsedContent, markdownDoc)
-    const visibleBody = markdownDoc ? stripObsidianComments(frontmatter.body) : frontmatter.body
+    const normalizeStartedAt = performance.now()
+    const parsedContent = usedPreparedDoc?.parsedContent ?? (parsed.content ?? '')
+    const markdownDoc = usedPreparedDoc?.markdownDoc ?? isMarkdownDocument(doc)
+    const frontmatter = usedPreparedDoc?.frontmatter ?? parseDocumentFrontmatter(parsedContent, markdownDoc)
+    const visibleBody =
+      usedPreparedDoc?.visibleBody ??
+      (markdownDoc ? stripObsidianComments(frontmatter.body) : frontmatter.body)
     const frontmatterMeta = frontmatter.valid ? frontmatter.meta : null
     const parsedDocDate =
-      typeof parsed.docDate === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(parsed.docDate)
-        ? parsed.docDate
-        : null
+      usedPreparedDoc !== undefined
+        ? usedPreparedDoc.parsedDocDate
+        : typeof parsed.docDate === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(parsed.docDate)
+          ? parsed.docDate
+          : null
     const resolvedDocDate = doc.doc_date ?? parsedDocDate ?? frontmatterMeta?.date ?? null
+    if (usedPreparedDoc === undefined && timing !== undefined) {
+      timing.parseMs += performance.now() - normalizeStartedAt
+    }
     const vectorizeMode = options.vectorize ?? 'auto'
     const autoVectorEligible = vectorizeMode === 'auto'
       ? await this.shouldAutoVectorizeKb(doc.kb_id, undefined, options.alreadyVectorized)
@@ -7926,31 +8845,57 @@ export class KbService {
     throwIfAborted(signal)
     // Parse succeeded; clear previous derived data first (unless this is a full rebuild
     // that already cleared the whole namespace once).
-    await this.clearDocumentDerived(doc, {
-      ...(options.skipVectorRemove === true ? { skipVectorRemove: true } : {}),
-      referenceText: visibleBody
-    })
-    const prepared = await this.materializeInlineImages(doc, frontmatter.body)
-    const sanitized = redactSecrets(prepared.content)
+    // Capture cache identity before DB writes: only that exact warm index may be mutated.
+    const cacheAtStart = this.indexCache.get(doc.kb_id)
+    const removedChunkIds = await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.clearDocumentDerived(doc, {
+        ...(options.skipVectorRemove === true ? { skipVectorRemove: true } : {}),
+        referenceText: visibleBody
+      })
+    )
+    const preparedChunks = usedPreparedDoc?.chunks
+    const usablePreparedChunks =
+      preparedChunks !== undefined &&
+      preparedChunks.title === doc.title &&
+      preparedChunks.fileName === doc.file_name
+        ? preparedChunks
+        : undefined
+    const sanitized =
+      usablePreparedChunks !== undefined
+        ? usablePreparedChunks.sanitized
+        : await measureIngestPhase(timing, 'chunkMs', async () =>
+            redactSecrets((await this.materializeInlineImages(doc, frontmatter.body)).content)
+          )
     if (sanitized.redacted) {
       this.info(`parsed document ${doc.id} redacted secrets: ${sanitized.counts.map((entry) => `${entry.type}=${entry.count}`).join(',')}`)
     }
     throwIfAborted(signal)
-    const chunked = chunkDocument({
-      title: doc.title,
-      content: sanitized.text,
-      docDate: resolvedDocDate,
-      fileName: doc.file_name
-    })
-    const chunkRows = await this.store.replaceChunks(doc.kb_id, doc.id, chunked.chunks, { existingIds: [] })
-    const assetIds = await this.collectAssetIds(doc, chunkRows, undefined, markdownDoc)
-    await this.attachAssetAnchors(doc, assetIds, chunkRows, markdownDoc)
+    const chunked =
+      usablePreparedChunks !== undefined && usablePreparedChunks.docDate === resolvedDocDate
+        ? usablePreparedChunks.chunked
+        : measureIngestPhaseSync(timing, 'chunkMs', () =>
+            chunkDocument({
+              title: doc.title,
+              content: sanitized.text,
+              docDate: resolvedDocDate,
+              fileName: doc.file_name
+            })
+          )
+    const chunkRows = await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.store.replaceChunks(doc.kb_id, doc.id, chunked.chunks, { existingIds: [] })
+    )
+    const assetIds = await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.collectAssetIds(doc, chunkRows, undefined, markdownDoc)
+    )
+    await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.attachAssetAnchors(doc, assetIds, chunkRows, markdownDoc)
+    )
     const directInlineEligible =
       vectorizeMode !== 'none' &&
       this.vector !== undefined &&
       this.canEmbedTextForKb(doc.kb_id) &&
       this.directMultimodalActive(doc.kb_id) &&
-      (await this.docHasDirectInlineChildren(doc.id))
+      (await measureIngestPhase(timing, 'dbWriteMs', () => this.docHasDirectInlineChildren(doc.id)))
 
     const priorMeta = parseMetaJson(doc.meta_json)
     const baseMeta: Record<string, unknown> = { ...priorMeta }
@@ -7979,28 +8924,46 @@ export class KbService {
     if (sanitized.redacted) {
       baseMeta['redactionAudit'] = { redacted: true, counts: sanitized.counts }
     }
-    const updated = await this.store.updateDocument(doc.id, {
-      status: 'completed',
-      error_message: null,
-      kind: parsed.kind === undefined ? doc.kind : parsed.kind,
-      mime: typeof parsed.mime === 'string' && parsed.mime !== '' ? parsed.mime : doc.mime,
-      chunk_count: chunkRows.length,
-      char_count: chunked.charCount,
-      toc_json: JSON.stringify(chunked.toc),
-      meta_json: JSON.stringify(baseMeta),
-      ...(doc.doc_date === null && resolvedDocDate !== null ? { doc_date: resolvedDocDate } : {})
-    })
-    if (updated === undefined) return
+    const updated = await measureIngestPhase(timing, 'dbWriteMs', () =>
+      this.store.updateDocument(doc.id, {
+        status: 'completed',
+        error_message: null,
+        kind: parsed.kind === undefined ? doc.kind : parsed.kind,
+        mime: typeof parsed.mime === 'string' && parsed.mime !== '' ? parsed.mime : doc.mime,
+        chunk_count: chunkRows.length,
+        char_count: chunked.charCount,
+        toc_json: JSON.stringify(chunked.toc),
+        meta_json: JSON.stringify(baseMeta),
+        ...(doc.doc_date === null && resolvedDocDate !== null ? { doc_date: resolvedDocDate } : {})
+      })
+    )
+    if (updated === undefined) {
+      this.invalidateKb(doc.kb_id)
+      return
+    }
     this.multimodalPendingScan = undefined
 
-    const cache = this.touchKbIndex(doc.kb_id)
-    if (cache !== undefined) {
-      for (const chunk of chunkRows) {
-        if (isSeparatorOnlyText(chunk.content)) continue
-        cache.chunks.set(chunk.id, chunk)
-      }
-      this.cachePutDoc(cache, updated)
-      this.recomputeCacheAnchor(cache, updated.id)
+    const activeCache = cacheAtStart
+    if (activeCache !== undefined && this.indexCache.get(doc.kb_id) === activeCache) {
+      measureIngestPhaseSync(timing, 'bm25Ms', () => {
+        for (const id of removedChunkIds) {
+          activeCache.index.remove(id)
+          activeCache.chunks.delete(id)
+          activeCache.indexContents.delete(id)
+        }
+        for (const chunk of chunkRows) {
+          if (isSeparatorOnlyText(chunk.content)) continue
+          activeCache.chunks.set(chunk.id, chunk)
+        }
+        this.cachePutDoc(activeCache, updated)
+        this.recomputeCacheAnchor(activeCache, updated.id)
+        this.touchKbIndex(doc.kb_id)
+        this.enforceCacheBudget(doc.kb_id)
+      })
+    } else {
+      // Cold at start, evicted, or replaced by a concurrent load: drop any snapshot and
+      // bump cacheVersions so an in-flight loader restarts against committed rows.
+      this.invalidateKb(doc.kb_id)
     }
     await this.queuePendingChildImages(doc.id)
     this.scheduleEnrichment(updated)
@@ -8013,19 +8976,22 @@ export class KbService {
         const texts = rawTexts.map((text) => clipText(text, 4000))
         const embeddings = await this.embedTexts(texts, doc.kb_id, { role: 'document', title: updated.title })
         throwIfAborted(signal)
+        const basePayload = buildVectorPayload(updated)
         const items: VectorItem[] = chunkRows.map((chunk, index) => {
           const embedding = embeddings[index]
           if (embedding === undefined) throw new Error('missing embedding for chunk')
           return {
             id: vectorItemId(doc.kb_id, chunk.id),
             embedding,
-            payload: buildTextVectorPayload(updated, chunk)
+            payload: buildTextVectorPayloadFrom(basePayload, updated, chunk)
           }
         })
         throwIfAborted(signal)
         await this.vector.upsert(vectorNamespace(doc.kb_id), items)
         const vectorMeta = { ...baseMeta, vectorIndexed: true }
-        const finalDoc = await this.store.updateDocument(doc.id, { meta_json: JSON.stringify(vectorMeta) })
+        const finalDoc = await measureIngestPhase(timing, 'dbWriteMs', () =>
+          this.store.updateDocument(doc.id, { meta_json: JSON.stringify(vectorMeta) })
+        )
         if (finalDoc !== undefined) {
           this.updateCachedDoc(doc.kb_id, finalDoc)
           this.vectorizedKbs.add(doc.kb_id)
@@ -8041,7 +9007,9 @@ export class KbService {
     if (!autoVectorEligible && !directInlineEligible) return
     const pendingMeta: Record<string, unknown> = { ...baseMeta, vectorPending: true }
     try {
-      const pendingDoc = await this.writeVectorMetaJson(updated, JSON.stringify(pendingMeta))
+      const pendingDoc = await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.writeVectorMetaJson(updated, JSON.stringify(pendingMeta))
+      )
       this.setWarmCachedDoc(doc.kb_id, pendingDoc)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -8180,6 +9148,7 @@ export class KbService {
     }
     this.cachePutDoc(cache, doc)
     this.recomputeCacheAnchor(cache, doc.id)
+    this.enforceCacheBudget(kbId)
   }
 
   async updateDocContent(input: KbDocumentEditInput): Promise<KbDocumentRow | undefined> {
@@ -8214,7 +9183,11 @@ export class KbService {
   }
 
   /** Atomic content save under the per-KB queue: rollback on failure, incremental BM25, async vector policy. */
-  private async applyContentUpdate(doc: KbDocumentRow, save: PreparedContentSave): Promise<KbDocumentRow> {
+  private async applyContentUpdate(
+    doc: KbDocumentRow,
+    save: PreparedContentSave,
+    timing?: IngestPhaseClock
+  ): Promise<KbDocumentRow> {
     const contentRaw = save.content
     if (contentRaw.trim() === '') throw new InvalidArgumentError('content is required')
     validateTextLength(contentRaw, MAX_INGEST_TEXT_CHARS, 'content')
@@ -8289,7 +9262,7 @@ export class KbService {
       : doc.doc_date ?? frontmatterMeta?.date ?? null
 
     const oldRow: KbDocumentRow = { ...doc }
-    const oldChunks = await this.store.listChunks(doc.id)
+    const oldChunks = await measureIngestPhase(timing, 'dbWriteMs', () => this.store.listChunks(doc.id))
     const oldIsVectorized = isVectorIndexed(oldRow)
     // Supersede background vector work before mutating rows, preserving old removals.
     this.vectorSync.cancelDoc(doc.kb_id, doc.id)
@@ -8306,8 +9279,10 @@ export class KbService {
     let failure: string | undefined
     let directInlineEligible = false
     try {
-      written = await this.store.writeBlob(bytes, ext)
-      oldChildren = await this.store.listChildAssets(doc.id)
+      written = await measureIngestPhase(timing, 'dbWriteMs', () => this.store.writeBlob(bytes, ext))
+      oldChildren = await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.store.listChildAssets(doc.id)
+      )
       const preservedChildIds = new Set(
         oldChildren.filter(isPreservedLegacyInlineChild).map((child) => child.id)
       )
@@ -8315,37 +9290,49 @@ export class KbService {
         { ...doc, title, folder_path: folderPath, file_name: fileName, mime: outputMime },
         frontmatter.body
       )
-      const visibleContent = markdownDoc ? stripObsidianComments(prepared.content) : prepared.content
+      const currentPrepared = prepared
+      const visibleContent = markdownDoc
+        ? stripObsidianComments(currentPrepared.content)
+        : currentPrepared.content
       referencedAssetIds = new Set(extractImagePlaceholders(visibleContent))
-      const chunked = chunkDocument({
-        title,
-        content: prepared.content,
-        docDate: resolvedDocDate,
-        fileName
-      })
-      chunkRows = await this.store.replaceChunks(doc.kb_id, doc.id, chunked.chunks, {
-        existingRows: oldChunks
-      })
+      const chunked = measureIngestPhaseSync(timing, 'chunkMs', () =>
+        chunkDocument({
+          title,
+          content: currentPrepared.content,
+          docDate: resolvedDocDate,
+          fileName
+        })
+      )
+      const currentChunkRows = await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.store.replaceChunks(doc.kb_id, doc.id, chunked.chunks, {
+          existingRows: oldChunks
+        })
+      )
+      chunkRows = currentChunkRows
       const oldChildIds = new Set(oldChildren.map((child) => child.id))
       const childIds = [
         ...oldChildIds,
-        ...prepared.images.map((image) => image.assetId)
+        ...currentPrepared.images.map((image) => image.assetId)
       ]
-      const collectedAssetIds = await this.collectAssetIds(doc, chunkRows, childIds, markdownDoc)
+      const collectedAssetIds = await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.collectAssetIds(doc, currentChunkRows, childIds, markdownDoc)
+      )
       const assetIds = collectedAssetIds.filter(
         (assetId) =>
           !oldChildIds.has(assetId) ||
           referencedAssetIds.has(assetId) ||
           preservedChildIds.has(assetId)
       )
-      await this.attachAssetAnchors(doc, assetIds, chunkRows, markdownDoc)
+      await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.attachAssetAnchors(doc, assetIds, currentChunkRows, markdownDoc)
+      )
       directInlineEligible =
         this.vector !== undefined &&
         this.canEmbedTextForKb(doc.kb_id) &&
         this.directMultimodalActive(doc.kb_id) &&
-        (await this.docHasDirectInlineChildren(doc.id))
+        (await measureIngestPhase(timing, 'dbWriteMs', () => this.docHasDirectInlineChildren(doc.id)))
 
-      const totals = await this.store.totals(doc.kb_id)
+      const totals = await measureIngestPhase(timing, 'dbWriteMs', () => this.store.totals(doc.kb_id))
       const projectedTotals: KbDocumentTotals = {
         docCount: totals.docCount,
         totalChars: Math.max(0, totals.totalChars - Math.max(0, oldRow.char_count) + chunked.charCount)
@@ -8391,7 +9378,9 @@ export class KbService {
         ...(save.effectiveUntil === undefined ? {} : { effective_until: save.effectiveUntil }),
         meta_json: metaJson
       }
-      const updated = await this.store.updateDocument(doc.id, patch)
+      const updated = await measureIngestPhase(timing, 'dbWriteMs', () =>
+        this.store.updateDocument(doc.id, patch)
+      )
       if (updated === undefined) {
         failure = 'document disappeared while saving'
       } else {
@@ -8450,7 +9439,9 @@ export class KbService {
       throw new Error(reason)
     }
 
-    this.applySavedDocumentToCache(doc.kb_id, oldChunks, chunkRows, indexed)
+    measureIngestPhaseSync(timing, 'bm25Ms', () =>
+      this.applySavedDocumentToCache(doc.kb_id, oldChunks, chunkRows, indexed)
+    )
     const removeChunkIds = oldIsVectorized ? oldChunks.map((chunk) => chunk.id) : []
     this.scheduleVectorSync(doc.kb_id, doc.id, removeChunkIds, canVectorSync)
     if (directInlineEligible) this.scheduleInlineDirect(doc.kb_id, doc.id)
@@ -8972,7 +9963,6 @@ export class KbService {
     if (doc === undefined || doc.kind === 'image' || doc.kind === 'audio') return doc
     return this.enqueue(`kb:${doc.kb_id}`, async () => {
       try {
-        this.invalidateKb(doc.kb_id)
         await this.store.updateDocument(doc.id, {
           status: 'processing',
           error_message: null
@@ -9096,9 +10086,40 @@ export class KbService {
     })
   }
 
+  /** Target batch sizes for vector rebuild; EG2 Node B online raises the ceiling. */
+  private rebuildVectorBatchLimits(): { chunks: number; chars: number } {
+    const fastNode = this.settings.vectorEngineMode === 'eg2' &&
+      this.eg2Router.getStatus().nodeB.online === true
+    const chunks = fastNode ? REBUILD_VECTOR_BATCH_CHUNKS_EG2 : REBUILD_VECTOR_BATCH_CHUNKS_FALLBACK
+    return {
+      chunks: Math.min(REBUILD_VECTOR_BATCH_CHUNKS_HARD_CAP, chunks),
+      chars: fastNode ? REBUILD_VECTOR_BATCH_CHARS_EG2 : REBUILD_VECTOR_BATCH_CHARS_FALLBACK
+    }
+  }
+
+  private rebuildVectorConcurrency(): number {
+    const fastNode = this.settings.vectorEngineMode === 'eg2' &&
+      this.eg2Router.getStatus().nodeB.online === true
+    return fastNode ? REBUILD_VECTOR_CONCURRENCY_EG2 : REBUILD_VECTOR_CONCURRENCY_FALLBACK
+  }
+
+  /** Embed a cross-doc batch with per-item titles so EG2 prompt titles stay accurate. */
+  private async embedRebuildTexts(kbId: string, items: readonly RebuildVectorItem[]): Promise<number[][]> {
+    if (items.length === 0) return []
+    if (this.settings.vectorEngineMode === 'eg2') {
+      const raw = await this.eg2Router.embedDocuments(
+        items.map((item) => ({ text: item.text, title: item.doc.title }))
+      )
+      return validateEmbeddingVectors(raw, items.length)
+    }
+    return this.embedTexts(items.map((item) => item.text), kbId, { role: 'document' })
+  }
+
   /**
    * Re-embed an existing KB's stored chunks without reparsing or re-chunking.
-   * Only the vector namespace and `meta_json` vector flags are touched.
+   * Chunks from consecutive documents are aggregated into bounded cross-doc
+   * batches and processed by a small worker pipeline overlapping embed HTTP
+   * with vector upserts and batched `vectorIndexed` metadata commits.
    */
   async rebuildVectors(
     kbId: string,
@@ -9106,6 +10127,7 @@ export class KbService {
   ): Promise<{ processed: number; failed: number; chunks: number }> {
     const signal = hooks?.signal
     const onProgress = hooks?.onProgress
+    const onFailure = hooks?.onFailure
     return this.enqueue(`kb:${kbId}`, async () => {
       throwIfAborted(signal)
       this.vectorSync.cancelKb(kbId)
@@ -9128,34 +10150,300 @@ export class KbService {
       const docs = (await this.store.listDocuments(kbId)).filter((doc) => !isInlineImageAsset(doc))
       const total = docs.length
       onProgress?.({ current: 0, total, message: '开始重建向量索引' })
+
+      const limits = this.rebuildVectorBatchLimits()
+      const workerCount = Math.min(this.rebuildVectorConcurrency(), Math.max(1, docs.length))
+      const docStates = new Map<string, RebuildDocState>()
+      const settledDocs = new Set<string>()
       let processed = 0
       let failed = 0
       let chunkTotal = 0
-      for (let index = 0; index < docs.length; index += 1) {
-        throwIfAborted(signal)
-        const doc = docs[index]
-        if (doc === undefined) continue
+      let settled = 0
+      const markSettled = (doc: KbDocumentRow, outcome: 'processed' | 'failed' | 'empty'): void => {
+        if (settledDocs.has(doc.id)) return
+        settledDocs.add(doc.id)
+        if (outcome === 'processed') processed += 1
+        else if (outcome === 'failed') failed += 1
+        settled += 1
+        onProgress?.({ current: settled, total, message: doc.title, chunks: chunkTotal })
+      }
+      const removeVectorIdsQuietly = async (chunkIds: readonly string[]): Promise<void> => {
+        if (chunkIds.length === 0) return
+        const ids = [...new Set(chunkIds)].map((chunkId) => vectorItemId(kbId, chunkId))
         try {
-          const chunks = await this.store.listChunks(doc.id)
+          await vector.remove(namespace, ids)
+        } catch (error) {
+          if (this.disposed) return
+          const message = error instanceof Error ? error.message : String(error)
+          this.warn(`vector rebuild cleanup failed for ${kbId}: ${message}`)
+        }
+      }
+      const failDoc = async (doc: KbDocumentRow, reasonError: unknown): Promise<void> => {
+        const state = docStates.get(doc.id)
+        if (state?.failed === true || settledDocs.has(doc.id)) return
+        let trackedChunkIds: string[] = []
+        if (state !== undefined) {
+          state.failed = true
+          trackedChunkIds = state.upsertedChunkIds.splice(0, state.upsertedChunkIds.length)
+        }
+        if (trackedChunkIds.length > 0) await removeVectorIdsQuietly(trackedChunkIds)
+        const rawReason = reasonError instanceof Error ? reasonError.message : String(reasonError)
+        const reason = redactAndClip(rawReason, 300)
+        this.warn(`vector rebuild failed for document ${doc.id} (${doc.title}): ${reason}`)
+        try {
+          onFailure?.({ docId: doc.id, title: doc.title, reason })
+        } catch {
+          // progress consumers must never break the rebuild
+        }
+        await this.resetVectorFlagsAfterFailure(doc)
+        await this.scheduleInlineDirectAfterRebuild(kbId, doc)
+        markSettled(doc, 'failed')
+      }
+
+      const queue: RebuildVectorBatch[] = []
+      const pullWaiters: (() => void)[] = []
+      const pushWaiters: (() => void)[] = []
+      let closed = false
+      let fatalError: unknown = undefined
+      const closeQueue = (): void => {
+        closed = true
+        while (pullWaiters.length > 0) pullWaiters.shift()?.()
+        while (pushWaiters.length > 0) pushWaiters.shift()?.()
+      }
+      const failRun = (error: unknown): void => {
+        if (fatalError === undefined) fatalError = error
+        closeQueue()
+      }
+      const pushBatch = async (batch: RebuildVectorBatch): Promise<void> => {
+        while (queue.length >= REBUILD_VECTOR_PIPELINE_DEPTH && fatalError === undefined) {
+          throwIfAborted(signal)
+          const { promise, resolve } = Promise.withResolvers<void>()
+          pushWaiters.push(resolve)
+          await promise
+        }
+        if (fatalError !== undefined) return
+        throwIfAborted(signal)
+        queue.push(batch)
+        pullWaiters.shift()?.()
+      }
+      const nextBatch = async (): Promise<RebuildVectorBatch | undefined> => {
+        for (;;) {
+          if (fatalError !== undefined) return undefined
+          const item = queue.shift()
+          if (item !== undefined) {
+            pushWaiters.shift()?.()
+            return item
+          }
+          if (closed) return undefined
+          const { promise, resolve } = Promise.withResolvers<void>()
+          pullWaiters.push(resolve)
+          await promise
+          if (signal?.aborted === true) return undefined
+        }
+      }
+
+      const upsertItems = async (items: readonly RebuildVectorItem[]): Promise<RebuildVectorItem[]> => {
+        throwIfAborted(signal)
+        const live = items.filter((item) => docStates.get(item.doc.id)?.failed !== true)
+        if (live.length === 0) return []
+        const embeddings = await this.embedRebuildTexts(kbId, live)
+        if (embeddings.length !== live.length) throw new Error('missing embedding for chunk')
+        throwIfAborted(signal)
+        const vectorItems: VectorItem[] = []
+        const upserted: RebuildVectorItem[] = []
+        const basePayloadByDocId = new Map<string, KbVectorPayload>()
+        for (let index = 0; index < live.length; index += 1) {
+          const item = live[index]
+          const embedding = embeddings[index]
+          if (item === undefined || embedding === undefined) throw new Error('missing embedding for chunk')
+          if (docStates.get(item.doc.id)?.failed === true || settledDocs.has(item.doc.id)) continue
+          let basePayload = basePayloadByDocId.get(item.doc.id)
+          if (basePayload === undefined) {
+            basePayload = buildVectorPayload(item.doc)
+            basePayloadByDocId.set(item.doc.id, basePayload)
+          }
+          vectorItems.push({
+            id: vectorItemId(kbId, item.chunk.id),
+            embedding,
+            payload: buildTextVectorPayloadFrom(basePayload, item.doc, item.chunk)
+          })
+          upserted.push(item)
+        }
+        if (vectorItems.length === 0) return []
+        await vector.upsert(namespace, vectorItems)
+        throwIfAborted(signal)
+        return upserted
+      }
+      const recordUpserted = async (items: readonly RebuildVectorItem[]): Promise<void> => {
+        const completedDocs = new Set<string>()
+        const orphanChunkIds: string[] = []
+        for (const item of items) {
+          const state = docStates.get(item.doc.id)
+          if (state === undefined) continue
+          if (state.failed || settledDocs.has(item.doc.id)) {
+            orphanChunkIds.push(item.chunk.id)
+            continue
+          }
+          state.upsertedChunkIds.push(item.chunk.id)
+          state.upsertedChunks += 1
+          if (state.upsertedChunks >= state.totalChunks) completedDocs.add(item.doc.id)
+        }
+        if (orphanChunkIds.length > 0) await removeVectorIdsQuietly(orphanChunkIds)
+        for (const docId of completedDocs) {
+          const state = docStates.get(docId)
+          if (state === undefined || state.failed || settledDocs.has(docId)) continue
+          try {
+            throwIfAborted(signal)
+            await this.writeVectorFlags(state.doc, true, false)
+            if (state.failed) {
+              // A concurrent batch failed while flags were persisting; failed state wins.
+              await this.resetVectorFlagsAfterFailure(state.doc)
+              continue
+            }
+            this.vectorizedKbs.add(kbId)
+            await this.scheduleInlineDirectAfterRebuild(kbId, state.doc)
+            chunkTotal += state.totalChunks
+            markSettled(state.doc, 'processed')
+          } catch (error) {
+            throwIfAborted(signal)
+            await failDoc(state.doc, error)
+          }
+        }
+      }
+      const processItems = async (items: readonly RebuildVectorItem[]): Promise<void> => {
+        const upserted = await upsertItems(items)
+        if (upserted.length > 0) await recordUpserted(upserted)
+      }
+      const processBatch = async (batch: RebuildVectorBatch): Promise<void> => {
+        throwIfAborted(signal)
+        const live = batch.items.filter((item) => docStates.get(item.doc.id)?.failed !== true)
+        if (live.length === 0) return
+        try {
+          await processItems(live)
+          return
+        } catch {
+          throwIfAborted(signal)
+        }
+        // Degrade to per-document isolation so one bad doc never fails the whole batch.
+        const groups = new Map<string, RebuildVectorItem[]>()
+        for (const item of live) {
+          const existing = groups.get(item.doc.id)
+          if (existing === undefined) groups.set(item.doc.id, [item])
+          else existing.push(item)
+        }
+        for (const group of groups.values()) {
+          throwIfAborted(signal)
+          const doc = group[0]?.doc
+          if (doc === undefined || docStates.get(doc.id)?.failed === true || settledDocs.has(doc.id)) continue
+          try {
+            await processItems(group)
+          } catch (docError) {
+            throwIfAborted(signal)
+            await failDoc(doc, docError)
+          }
+        }
+      }
+      const runWorker = async (): Promise<void> => {
+        for (;;) {
+          const batch = await nextBatch()
+          if (batch === undefined) return
+          try {
+            await processBatch(batch)
+          } catch (error) {
+            failRun(error)
+            return
+          }
+        }
+      }
+      const workers: Promise<void>[] = []
+      for (let index = 0; index < workerCount; index += 1) workers.push(runWorker())
+
+      try {
+        const current: RebuildVectorItem[] = []
+        let currentChars = 0
+        const flush = async (): Promise<void> => {
+          if (current.length === 0) return
+          const batch: RebuildVectorBatch = { items: current.splice(0, current.length) }
+          currentChars = 0
+          await pushBatch(batch)
+        }
+        for (const doc of docs) {
+          if (fatalError !== undefined) break
+          throwIfAborted(signal)
+          let chunks: KbChunkRow[]
+          try {
+            chunks = await this.store.listChunks(doc.id)
+          } catch (error) {
+            throwIfAborted(signal)
+            await failDoc(doc, error)
+            continue
+          }
           throwIfAborted(signal)
           if (chunks.length === 0) {
-            throwIfAborted(signal)
-            await this.writeVectorFlags(doc, false, true)
-          } else {
-            await this.embedAndUpsertChunks(doc, chunks, { signal })
-            await this.scheduleInlineDirectAfterRebuild(kbId, doc)
-            processed += 1
-            chunkTotal += chunks.length
+            try {
+              throwIfAborted(signal)
+              await this.writeVectorFlags(doc, false, true)
+              markSettled(doc, 'empty')
+            } catch (error) {
+              throwIfAborted(signal)
+              await failDoc(doc, error)
+            }
+            continue
           }
-        } catch (error) {
-          if (signal?.aborted === true) throw abortError()
-          const message = error instanceof Error ? error.message : String(error)
-          this.warn(`vector rebuild failed for document ${doc.id}: ${message}`)
-          await this.resetVectorFlagsAfterFailure(doc)
-          await this.scheduleInlineDirectAfterRebuild(kbId, doc)
-          failed += 1
+          const docMeta = metaObject(doc.meta_json)
+          const standaloneDirect =
+            (doc.kind === 'image' || doc.kind === 'audio') && docMeta['directMultimodal'] === true
+          if (standaloneDirect) {
+            try {
+              await this.embedAndUpsertChunks(doc, chunks, { signal })
+              await this.scheduleInlineDirectAfterRebuild(kbId, doc)
+              chunkTotal += chunks.length
+              markSettled(doc, 'processed')
+            } catch (error) {
+              throwIfAborted(signal)
+              await failDoc(doc, error)
+            }
+            continue
+          }
+          try {
+            const strippedByChunkId = commentStrippedForDoc(doc, chunks)
+            const rawTexts = await this.embeddingTextsForChunks(kbId, doc, chunks, strippedByChunkId)
+            throwIfAborted(signal)
+            if (rawTexts.length !== chunks.length) throw new Error('embedding text count mismatch')
+            docStates.set(doc.id, {
+              doc,
+              totalChunks: chunks.length,
+              upsertedChunks: 0,
+              upsertedChunkIds: [],
+              failed: false
+            })
+            for (let index = 0; index < chunks.length; index += 1) {
+              const chunk = chunks[index]
+              if (chunk === undefined) continue
+              const text = clipText(rawTexts[index] ?? '', EMBED_TEXT_LIMIT_CHARS)
+              if (
+                current.length > 0 &&
+                (current.length >= limits.chunks || currentChars + text.length > limits.chars)
+              ) {
+                await flush()
+                if (fatalError !== undefined) break
+              }
+              current.push({ doc, chunk, text })
+              currentChars += text.length
+            }
+          } catch (error) {
+            throwIfAborted(signal)
+            await failDoc(doc, error)
+          }
         }
-        onProgress?.({ current: index + 1, total, message: doc.title })
+        await flush()
+        closeQueue()
+        await Promise.all(workers)
+        if (fatalError !== undefined) throw fatalError
+      } catch (error) {
+        closeQueue()
+        await Promise.all(workers)
+        throw error
       }
       return { processed, failed, chunks: chunkTotal }
     })
@@ -9191,13 +10479,20 @@ export class KbService {
       kbId: trimmed,
       title: `重建向量索引：${kb.name}`,
       run: async (ctx: KbJobContext): Promise<Record<string, unknown>> => {
+        const failedItems: KbRebuildVectorFailure[] = []
         const result = await this.rebuildVectors(trimmed, {
           signal: ctx.signal,
           onProgress: (update) => {
             ctx.progress(update)
+          },
+          onFailure: (failure) => {
+            if (failedItems.length < REBUILD_VECTOR_FAILURE_LIMIT) failedItems.push(failure)
+            ctx.progress({ failedItem: failure })
           }
         })
-        return { ...result }
+        const payload: Record<string, unknown> = { ...result }
+        if (failedItems.length > 0) payload['failedItems'] = failedItems
+        return payload
       }
     })
     return { jobId: view.id }
@@ -9288,12 +10583,14 @@ export class KbService {
     }
     const namespace = vectorNamespace(doc.kb_id)
     const strippedByChunkId = commentStrippedForDoc(doc, chunks)
+    const limits = this.rebuildVectorBatchLimits()
+    const basePayload = buildVectorPayload(doc)
     let cursor = 0
     while (cursor < chunks.length) {
       throwIfAborted(signal)
       const batch: KbChunkRow[] = []
       let batchChars = 0
-      while (cursor < chunks.length && batch.length < REBUILD_VECTOR_BATCH_CHUNKS) {
+      while (cursor < chunks.length && batch.length < limits.chunks) {
         const chunk = chunks[cursor]
         if (chunk === undefined) {
           cursor += 1
@@ -9301,7 +10598,7 @@ export class KbService {
         }
         const indexContent = strippedByChunkId.get(chunk.id) ?? chunk.content
         const length = clipText(chunkIndexTextFromContent(chunk.context_prefix, indexContent), EMBED_TEXT_LIMIT_CHARS).length
-        if (batch.length > 0 && batchChars + length > REBUILD_VECTOR_BATCH_CHARS) break
+        if (batch.length > 0 && batchChars + length > limits.chars) break
         batch.push(chunk)
         batchChars += length
         cursor += 1
@@ -9317,7 +10614,7 @@ export class KbService {
         return {
           id: vectorItemId(doc.kb_id, chunk.id),
           embedding,
-          payload: buildTextVectorPayload(doc, chunk)
+          payload: buildTextVectorPayloadFrom(basePayload, doc, chunk)
         }
       })
       await vector.upsert(namespace, items)
@@ -9329,14 +10626,16 @@ export class KbService {
 
   // ---- retrieval ----------------------------------------------------------
 
-  private async ensureKbIndex(kbId: string): Promise<KbIndexCache> {
+  private async ensureKbIndex(kbId: string, options: { forWarmup?: boolean } = {}): Promise<KbIndexCache> {
     const cached = this.touchKbIndex(kbId)
     if (cached !== undefined) return cached
     const loading = this.loadingIndexes.get(kbId)
     if (loading !== undefined) return loading
+    const forWarmup = options.forWarmup === true
     const holder: { promise: Promise<KbIndexCache> | undefined } = { promise: undefined }
     const load = async (): Promise<KbIndexCache> => {
       build: for (;;) {
+        const startedAt = performance.now()
         const version = this.cacheVersions.get(kbId) ?? 0
         const docs = await this.store.listDocuments(kbId)
         const chunks = await this.store.listChunksForKb(kbId)
@@ -9368,15 +10667,25 @@ export class KbService {
           if (builtChunks % 250 === 0) {
             await new Promise<void>((resolve) => setImmediate(resolve))
             if (this.disposed) {
-              return { index, chunks: chunksMap, docs: docsMap, anchors, indexContents }
+              return {
+                index,
+                chunks: chunksMap,
+                docs: docsMap,
+                anchors,
+                indexContents,
+                buildMs: Math.max(0, performance.now() - startedAt)
+              }
             }
             if ((this.cacheVersions.get(kbId) ?? 0) !== version) continue build
           }
         }
-        const cache: KbIndexCache = { index, chunks: chunksMap, docs: docsMap, anchors, indexContents }
+        const buildMs = Math.max(0, performance.now() - startedAt)
+        const cache: KbIndexCache = { index, chunks: chunksMap, docs: docsMap, anchors, indexContents, buildMs }
         if (this.disposed) return cache
         if (this.loadingIndexes.get(kbId) !== holder.promise) return cache
         if ((this.cacheVersions.get(kbId) ?? 0) !== version) continue
+        // Idle warmup must stop at the budget instead of evicting previously warmed KBs.
+        if (forWarmup && this.wouldExceedCacheBudget(kbId, cache.chunks.size)) return cache
         this.storeKbIndex(kbId, cache)
         return cache
       }
@@ -9425,13 +10734,22 @@ export class KbService {
         const kbIds = this.effectiveKbs().map((kb) => kb.id)
         for (const kbId of kbIds) {
           if (this.disposed) return
+          if (this.indexCache.has(kbId)) continue
+          if (this.indexCache.size >= this.maxCachedKbIndexes) break
+          if (this.cachedTotalChunks() >= this.maxCachedTotalChunks) break
+          let loadFailed = false
           try {
-            await this.ensureKbIndex(kbId)
+            await this.ensureKbIndex(kbId, { forWarmup: true })
           } catch (error) {
             if (this.disposed) return
+            loadFailed = true
             const message = error instanceof Error ? error.message : String(error)
             this.warn(`idle lexical warm failed for ${kbId}: ${message}`)
           }
+          if (this.disposed) return
+          // Budget would have been exceeded: stop prewarming instead of self-evicting.
+          // A single KB load failure is skipped; the loop continues within budget.
+          if (!loadFailed && !this.indexCache.has(kbId)) break
           await new Promise<void>((resolve) => setImmediate(resolve))
         }
       }
@@ -9616,6 +10934,7 @@ export class KbService {
     const poolLimit = Math.max(0, Math.trunc(request.poolLimit))
     const { cache, guarded, asOf, filter, kbId } = request
 
+    const bm25StartedAt = performance.now()
     const bm25Hits = cache.index.search(guarded.text, candidateLimit * 2)
     const bm25Candidates = bm25Hits.filter((hit) => {
       const chunk = cache.chunks.get(hit.id)
@@ -9629,8 +10948,11 @@ export class KbService {
     bm25Candidates.slice(0, candidateLimit).forEach((hit, index) => {
       bm25Info.set(hit.id, { rank: index + 1, score: hit.score, matchedTerms: hit.matchedTerms })
     })
+    const bm25Ms = performance.now() - bm25StartedAt
 
     let degraded = false
+    let embedMs = 0
+    let vectorMs = 0
     const vectorIds: string[] = []
     const vectorInfo = new Map<string, { rank: number; score: number; payloadMatchSource: unknown }>()
     if (request.mode !== 'keyword') {
@@ -9640,50 +10962,72 @@ export class KbService {
         try {
           let queryEmbedding = request.queryEmbedding
           if (queryEmbedding === undefined) {
-            const embeddings = await this.embedTexts([guarded.text], kbId, { role: 'query' })
-            queryEmbedding = embeddings[0]
-            if (queryEmbedding === undefined) throw new Error('missing query embedding')
+            const embedStartedAt = performance.now()
+            try {
+              const embeddings = await this.embedTexts([guarded.text], kbId, { role: 'query' })
+              queryEmbedding = embeddings[0]
+              if (queryEmbedding === undefined) throw new Error('missing query embedding')
+            } finally {
+              embedMs += performance.now() - embedStartedAt
+            }
           }
-          const filterActive =
-            asOf !== undefined ||
-            filter.kind !== undefined ||
-            filter.folder !== undefined ||
-            (filter.tags !== undefined && filter.tags.length > 0)
-          const baseTopK = Math.min(VECTOR_SEARCH_TOPK_MAX, candidateLimit + VECTOR_SEARCH_OVERFETCH)
-          const topK = filterActive
-            ? Math.min(VECTOR_SEARCH_TOPK_MAX, Math.max(baseTopK, candidateLimit * 3))
-            : baseTopK
-          const rawHits: readonly VectorHit[] = await this.vector.search(
-            vectorNamespace(kbId),
-            queryEmbedding,
-            { topK }
-          )
-          const ordered = orderCosineAscending(rawHits)
-          const seen = new Set<string>()
-          for (const hit of ordered) {
-            const chunkId = chunkIdFromVectorId(kbId, hit.id)
-            if (chunkId === undefined || seen.has(chunkId)) continue
-            const chunk = cache.chunks.get(chunkId)
-            if (chunk === undefined) {
-              this.noteOrphanVector(kbId, chunkId)
-              continue
+          const vectorStartedAt = performance.now()
+          try {
+            const filterActive =
+              asOf !== undefined ||
+              filter.kind !== undefined ||
+              filter.folder !== undefined ||
+              (filter.tags !== undefined && filter.tags.length > 0)
+            const baseTopK = Math.min(VECTOR_SEARCH_TOPK_MAX, candidateLimit + VECTOR_SEARCH_OVERFETCH)
+            const topK = filterActive
+              ? Math.min(VECTOR_SEARCH_TOPK_MAX, Math.max(baseTopK, candidateLimit * 3))
+              : baseTopK
+            // Legacy vectors may only carry `docId`; always judge against the loaded
+            // current doc row so old vectors filter correctly without re-embedding.
+            const nativeFilter = filterActive
+              ? (payload: unknown): boolean => {
+                  if (!isRecord(payload)) return false
+                  const docId = payload['docId']
+                  if (typeof docId !== 'string' || docId === '') return false
+                  const doc = cache.docs.get(docId)
+                  if (doc === undefined) return false
+                  return docMatchesFilter(doc, filter) && isWithinValidity(doc.effective_from, doc.effective_until, asOf)
+                }
+              : undefined
+            const rawHits: readonly VectorHit[] = await this.vector.search(
+              vectorNamespace(kbId),
+              queryEmbedding,
+              { topK, ...(nativeFilter === undefined ? {} : { filter: nativeFilter }) }
+            )
+            const ordered = orderCosineAscending(rawHits)
+            const seen = new Set<string>()
+            for (const hit of ordered) {
+              const chunkId = chunkIdFromVectorId(kbId, hit.id)
+              if (chunkId === undefined || seen.has(chunkId)) continue
+              const chunk = cache.chunks.get(chunkId)
+              if (chunk === undefined) {
+                this.noteOrphanVector(kbId, chunkId)
+                continue
+              }
+              const doc = cache.docs.get(chunk.doc_id)
+              if (doc === undefined) {
+                this.noteOrphanVector(kbId, chunkId)
+                continue
+              }
+              if (!docMatchesFilter(doc, filter)) continue
+              if (!isWithinValidity(doc.effective_from, doc.effective_until, asOf)) continue
+              seen.add(chunkId)
+              vectorIds.push(chunkId)
+              const payload = isRecord(hit.payload) ? hit.payload : undefined
+              vectorInfo.set(chunkId, {
+                rank: vectorIds.length,
+                score: hit.score,
+                payloadMatchSource: payload === undefined ? undefined : payload['matchSource']
+              })
+              if (vectorIds.length >= candidateLimit) break
             }
-            const doc = cache.docs.get(chunk.doc_id)
-            if (doc === undefined) {
-              this.noteOrphanVector(kbId, chunkId)
-              continue
-            }
-            if (!docMatchesFilter(doc, filter)) continue
-            if (!isWithinValidity(doc.effective_from, doc.effective_until, asOf)) continue
-            seen.add(chunkId)
-            vectorIds.push(chunkId)
-            const payload = isRecord(hit.payload) ? hit.payload : undefined
-            vectorInfo.set(chunkId, {
-              rank: vectorIds.length,
-              score: hit.score,
-              payloadMatchSource: payload === undefined ? undefined : payload['matchSource']
-            })
-            if (vectorIds.length >= candidateLimit) break
+          } finally {
+            vectorMs += performance.now() - vectorStartedAt
           }
         } catch (error) {
           degraded = true
@@ -9749,7 +11093,12 @@ export class KbService {
       }
       candidates.push({ hit, rerankText: clipText(fusedBody, this.rerankConfig.maxDocChars), pureVisual })
     }
-    return { candidates, degraded }
+    return {
+      candidates,
+      degraded,
+      timings: { bm25Ms, embedMs, vectorMs },
+      counts: { bm25: bm25Ids.length, vector: vectorIds.length, fused: fused.length }
+    }
   }
 
   private noteOrphanVector(kbId: string, chunkId: string): void {
@@ -9963,7 +11312,7 @@ export class KbService {
       queryEmbedding?: readonly number[] | undefined
       forceHybrid?: boolean | undefined
     }
-  ): Promise<{ hits: KbSearchHit[]; mode: 'hybrid' | 'keyword'; degraded: boolean }> {
+  ): Promise<KbSingleSearchOutcome> {
     const hasQueryEmbedding = options.queryEmbedding !== undefined
     const mode: 'hybrid' | 'keyword' =
       (options.requestedMode === 'hybrid' || options.forceHybrid === true) &&
@@ -9994,25 +11343,59 @@ export class KbService {
     })
     const split = this.splitGuardedVisuals(retrieved.candidates)
     let textHits = split.textCandidates.slice(0, options.k).map((candidate) => candidate.hit)
+    let rerankMs = 0
+    let rerankDegraded = plan.rerank_degraded === true
+    let rerankReason = rerankDegraded ? (plan.rerank_reason ?? 'degraded') : undefined
     if (plan.enabled && guarded.text !== '' && split.textCandidates.length > 0) {
       const rerankInput: KbRerankCandidate[] = split.textCandidates.map((candidate) => ({
         ...candidate.hit,
         content: candidate.rerankText
       }))
+      const rerankStartedAt = performance.now()
       const applied = await this.reranker.apply(guarded.text, rerankInput, options.k, plan)
+      rerankMs = performance.now() - rerankStartedAt
       if (applied.meta.reranked) textHits = remapRerankedHits(split.textCandidates, applied.hits)
+      if (applied.meta.rerank_degraded === true) {
+        rerankDegraded = true
+        rerankReason = applied.meta.rerank_reason ?? 'degraded'
+      }
     }
     return {
       hits: this.mergeVisualHits(textHits, split.visualHits, options.k),
       mode,
-      degraded: retrieved.degraded
+      degraded: retrieved.degraded,
+      ...(rerankDegraded ? { rerankDegraded: true } : {}),
+      ...(rerankReason === undefined ? {} : { rerankReason }),
+      timings: { ...retrieved.timings, rerankMs },
+      counts: retrieved.counts
     }
+  }
+
+  private singleSearchDiagnostics(
+    result: KbSingleSearchOutcome,
+    params: { startedAt: number; indexLoadMs: number; extraEmbedMs?: number | undefined }
+  ): KbSearchDiagnostics {
+    return buildSearchDiagnostics({
+      startedAt: params.startedAt,
+      indexLoadMs: params.indexLoadMs,
+      timings: {
+        bm25Ms: result.timings.bm25Ms,
+        embedMs: result.timings.embedMs + (params.extraEmbedMs ?? 0),
+        vectorMs: result.timings.vectorMs,
+        rerankMs: result.timings.rerankMs
+      },
+      counts: result.counts,
+      returned: result.hits.length,
+      ...(result.rerankDegraded === undefined ? {} : { rerankDegraded: result.rerankDegraded }),
+      ...(result.rerankReason === undefined ? {} : { rerankReason: result.rerankReason })
+    })
   }
 
   private async searchWithMedia(
     input: KbSearchInput,
     queryImage: KbEmbedMedia | undefined,
-    queryAudio: KbEmbedMedia | undefined
+    queryAudio: KbEmbedMedia | undefined,
+    startedAt: number
   ): Promise<KbSearchResult> {
     await this.ensureSettingsLoaded()
     const kbId = input.kbId.trim()
@@ -10054,7 +11437,9 @@ export class KbService {
           }
         }
       }
+      const indexLoadStartedAt = performance.now()
       const cache = await this.ensureKbIndex(kbId)
+      const indexLoadMs = performance.now() - indexLoadStartedAt
       const result = await this.executeSingleSearch(kbId, cache, fallbackGuarded, {
         requestedMode,
         asOf,
@@ -10070,11 +11455,16 @@ export class KbService {
         degraded: result.degraded,
         ...(result.degraded ? { reason: 'embed_unavailable' as const } : {}),
         hits: result.hits,
-        multimodal: { mode: 'text_fallback' }
+        multimodal: { mode: 'text_fallback' },
+        diagnostics: this.singleSearchDiagnostics(result, { startedAt, indexLoadMs })
       }
     }
+    const indexLoadStartedAt = performance.now()
     const cache = await this.ensureKbIndex(kbId)
+    const indexLoadMs = performance.now() - indexLoadStartedAt
+    const mediaStartedAt = performance.now()
     const media = await this.embedQueryMedia(queryImage, queryAudio)
+    const mediaEmbedMs = performance.now() - mediaStartedAt
     if (media.ok) {
       const result = await this.executeSingleSearch(kbId, cache, guarded, {
         requestedMode,
@@ -10093,7 +11483,12 @@ export class KbService {
         degraded: result.degraded,
         ...(result.degraded ? { reason: 'embed_unavailable' as const } : {}),
         hits: result.hits,
-        multimodal: { mode: 'multimodal' }
+        multimodal: { mode: 'multimodal' },
+        diagnostics: this.singleSearchDiagnostics(result, {
+          startedAt,
+          indexLoadMs,
+          extraEmbedMs: mediaEmbedMs
+        })
       }
     }
     if (!media.offline) {
@@ -10188,11 +11583,17 @@ export class KbService {
       degraded: result.degraded,
       ...(result.degraded ? { reason: 'embed_unavailable' as const } : {}),
       hits: result.hits,
-      multimodal: { mode: 'text_fallback' }
+      multimodal: { mode: 'text_fallback' },
+      diagnostics: this.singleSearchDiagnostics(result, {
+        startedAt,
+        indexLoadMs,
+        extraEmbedMs: mediaEmbedMs
+      })
     }
   }
 
   async search(input: KbSearchInput): Promise<KbSearchResult> {
+    const startedAt = performance.now()
     const kbId = input.kbId.trim()
     const requestedMode: 'hybrid' | 'keyword' = input.mode === 'keyword' ? 'keyword' : 'hybrid'
     const asOf = this.normalizeAsOf(input.asOfDate)
@@ -10203,7 +11604,7 @@ export class KbService {
       throw new InvalidArgumentError('queryImage and queryAudio cannot be combined')
     }
     if (queryImage !== undefined || queryAudio !== undefined) {
-      return this.searchWithMedia(input, queryImage, queryAudio)
+      return this.searchWithMedia(input, queryImage, queryAudio, startedAt)
     }
     const guarded = guardQuery(typeof input.query === 'string' ? input.query : '')
     const k = clampSearchK(input.k)
@@ -10218,7 +11619,9 @@ export class KbService {
         hits: []
       }
     }
+    const indexLoadStartedAt = performance.now()
     const cache = await this.ensureKbIndex(kbId)
+    const indexLoadMs = performance.now() - indexLoadStartedAt
     const result = await this.executeSingleSearch(kbId, cache, guarded, {
       requestedMode,
       asOf,
@@ -10226,6 +11629,7 @@ export class KbService {
       k,
       rerank: input.rerank
     })
+    const diagnostics = this.singleSearchDiagnostics(result, { startedAt, indexLoadMs })
     if (result.degraded) {
       return {
         kbId,
@@ -10234,7 +11638,8 @@ export class KbService {
         mode: result.mode,
         degraded: true,
         reason: 'embed_unavailable',
-        hits: result.hits
+        hits: result.hits,
+        diagnostics
       }
     }
     return {
@@ -10243,7 +11648,8 @@ export class KbService {
       terms: guarded.terms,
       mode: result.mode,
       degraded: false,
-      hits: result.hits
+      hits: result.hits,
+      diagnostics
     }
   }
 
@@ -10251,7 +11657,8 @@ export class KbService {
     ids: readonly string[],
     input: KbMultiSearchInput,
     queryImage: KbEmbedMedia | undefined,
-    queryAudio: KbEmbedMedia | undefined
+    queryAudio: KbEmbedMedia | undefined,
+    startedAt: number
   ): Promise<KbMultiSearchResult> {
     await this.ensureSettingsLoaded()
     const guarded = guardQuery(typeof input.query === 'string' ? input.query : '')
@@ -10305,16 +11712,21 @@ export class KbService {
       if (!transcribed.ok || fallbackGuarded.terms.length === 0) {
         return visionFailed(transcribed.text, fallbackGuarded.terms)
       }
-      const result = await this.runSearchMulti(ids, input, transcribed.text, undefined)
+      const result = await this.runSearchMulti(ids, input, transcribed.text, undefined, { startedAt })
       return { ...result, multimodal: { mode: 'text_fallback' } }
     }
     const eligible = ids
     if (eligible.length === 0) return unsupported()
+    const mediaStartedAt = performance.now()
     const outcome = await this.embedQueryMedia(queryImage, queryAudio)
+    const mediaEmbedMs = performance.now() - mediaStartedAt
     if (outcome.ok) {
       const mediaEmbeddings = new Map<string, number[]>()
       for (const kbId of eligible) mediaEmbeddings.set(kbId, outcome.vector)
-      const result = await this.runSearchMulti(eligible, input, guarded.text, mediaEmbeddings)
+      const result = await this.runSearchMulti(eligible, input, guarded.text, mediaEmbeddings, {
+        startedAt,
+        extraEmbedMs: mediaEmbedMs
+      })
       return { ...result, multimodal: { mode: 'multimodal' } }
     }
     if (!outcome.offline) return unsupported()
@@ -10325,7 +11737,10 @@ export class KbService {
     if (!transcribed.ok || fallbackGuarded.terms.length === 0) {
       return visionFailed(transcribed.text, fallbackGuarded.terms)
     }
-    const result = await this.runSearchMulti(eligible, input, transcribed.text, undefined)
+    const result = await this.runSearchMulti(eligible, input, transcribed.text, undefined, {
+      startedAt,
+      extraEmbedMs: mediaEmbedMs
+    })
     return { ...result, multimodal: { mode: 'text_fallback' } }
   }
 
@@ -10333,8 +11748,11 @@ export class KbService {
     ids: readonly string[],
     input: KbMultiSearchInput,
     queryText: string,
-    mediaEmbeddings: Map<string, number[]> | undefined
+    mediaEmbeddings: Map<string, number[]> | undefined,
+    options?: { startedAt?: number; extraEmbedMs?: number | undefined }
   ): Promise<KbMultiSearchResult> {
+    const startedAt = options?.startedAt ?? performance.now()
+    const extraEmbedMs = options?.extraEmbedMs ?? 0
     const requestedMode: 'hybrid' | 'keyword' = input.mode === 'keyword' ? 'keyword' : 'hybrid'
     const asOf = this.normalizeAsOf(input.asOfDate)
     const filter = normalizeDocFilter(input)
@@ -10366,6 +11784,7 @@ export class KbService {
     }
 
     // Load indexes first so each KB's effective mode (hybrid only when it has vectors) is known.
+    const indexLoadStartedAt = performance.now()
     const loaded = await Promise.all(
       ids.map(async (kbId): Promise<{ kbId: string; cache: KbIndexCache } | undefined> => {
         try {
@@ -10377,6 +11796,7 @@ export class KbService {
         }
       })
     )
+    const indexLoadMs = performance.now() - indexLoadStartedAt
     const ready: { kbId: string; cache: KbIndexCache }[] = []
     for (const entry of loaded) {
       if (entry !== undefined) ready.push(entry)
@@ -10411,6 +11831,7 @@ export class KbService {
     const groupsByModel = new Map<string, KbEmbedGroup>()
     const kbGroup = new Map<string, KbEmbedGroup>()
     let embedUnavailable = false
+    let embedMs = 0
     if (hybridKbs.length > 0) {
       if (this.vector === undefined) {
         embedUnavailable = true
@@ -10435,24 +11856,29 @@ export class KbService {
         for (const group of groupsByModel.values()) {
           for (const kbId of group.kbIds) kbGroup.set(kbId, group)
         }
-        await Promise.all(
-          [...groupsByModel.values()].map(async (group) => {
-            if (!this.canEmbedTextForKb(group.representativeKbId)) {
-              group.failed = true
-              return
-            }
-            try {
-              const embeddings = await this.embedTexts([guarded.text], group.representativeKbId, { role: 'query' })
-              const embedding = embeddings[0]
-              if (embedding === undefined) throw new Error('missing query embedding')
-              group.embedding = embedding
-            } catch (error) {
-              group.failed = true
-              const message = error instanceof Error ? error.message : String(error)
-              this.warn(`multi-search embedding failed for model ${group.model}; degrading to BM25: ${message}`)
-            }
-          })
-        )
+        const embedStartedAt = performance.now()
+        try {
+          await Promise.all(
+            [...groupsByModel.values()].map(async (group) => {
+              if (!this.canEmbedTextForKb(group.representativeKbId)) {
+                group.failed = true
+                return
+              }
+              try {
+                const embeddings = await this.embedTexts([guarded.text], group.representativeKbId, { role: 'query' })
+                const embedding = embeddings[0]
+                if (embedding === undefined) throw new Error('missing query embedding')
+                group.embedding = embedding
+              } catch (error) {
+                group.failed = true
+                const message = error instanceof Error ? error.message : String(error)
+                this.warn(`multi-search embedding failed for model ${group.model}; degrading to BM25: ${message}`)
+              }
+            })
+          )
+        } finally {
+          embedMs += performance.now() - embedStartedAt
+        }
       }
     }
 
@@ -10477,7 +11903,14 @@ export class KbService {
             ...(queryEmbedding === undefined ? {} : { queryEmbedding }),
             ...(embedFailed ? { embedFailed: true } : {})
           })
-          return { kbId: entry.kbId, mode, candidates: retrieved.candidates, degraded: retrieved.degraded }
+          return {
+            kbId: entry.kbId,
+            mode,
+            candidates: retrieved.candidates,
+            degraded: retrieved.degraded,
+            timings: retrieved.timings,
+            counts: retrieved.counts
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           this.warn(`multi-search skipped ${entry.kbId}: ${message}`)
@@ -10492,9 +11925,26 @@ export class KbService {
     }
     const searchedKbIds = succeeded.map((outcome) => outcome.kbId)
     const degraded = succeeded.some((outcome) => outcome.degraded)
+    let bm25Ms = 0
+    let vectorMs = 0
+    let retrievalEmbedMs = 0
+    let bm25Candidates = 0
+    let vectorCandidates = 0
+    let fusedCandidates = 0
+    for (const outcome of succeeded) {
+      bm25Ms += outcome.timings.bm25Ms
+      vectorMs += outcome.timings.vectorMs
+      retrievalEmbedMs += outcome.timings.embedMs
+      bm25Candidates += outcome.counts.bm25
+      vectorCandidates += outcome.counts.vector
+      fusedCandidates += outcome.counts.fused
+    }
     const split = this.splitGuardedVisuals(succeeded.flatMap((outcome) => outcome.candidates))
     const merged = [...split.textCandidates].sort((left, right) => compareCanonicalHits(left.hit, right.hit))
 
+    let rerankMs = 0
+    let rerankDegraded = plan.rerank_degraded === true
+    let rerankReason = rerankDegraded ? (plan.rerank_reason ?? 'degraded') : undefined
     let textHits: KbSearchHit[]
     if (plan.enabled && guarded.text !== '') {
       const capped = merged.slice(0, Math.max(0, Math.trunc(plan.matchCount)))
@@ -10502,11 +11952,17 @@ export class KbService {
         ...candidate.hit,
         content: candidate.rerankText
       }))
+      const rerankStartedAt = performance.now()
       const applied = await this.reranker.apply(guarded.text, rerankInput, k, plan)
+      rerankMs = performance.now() - rerankStartedAt
       if (applied.meta.reranked) {
         textHits = remapRerankedHits(capped, applied.hits)
       } else {
         textHits = orderFallbackMultiHits(merged, guarded.terms, k)
+      }
+      if (applied.meta.rerank_degraded === true) {
+        rerankDegraded = true
+        rerankReason = applied.meta.rerank_reason ?? 'degraded'
       }
     } else {
       textHits = orderFallbackMultiHits(merged, guarded.terms, k)
@@ -10522,11 +11978,30 @@ export class KbService {
       mode: overallMode,
       degraded,
       ...(reason === undefined ? {} : { reason }),
-      hits
+      hits,
+      diagnostics: buildSearchDiagnostics({
+        startedAt,
+        indexLoadMs,
+        timings: {
+          bm25Ms,
+          embedMs: embedMs + retrievalEmbedMs + extraEmbedMs,
+          vectorMs,
+          rerankMs
+        },
+        counts: {
+          bm25: bm25Candidates,
+          vector: vectorCandidates,
+          fused: fusedCandidates
+        },
+        returned: hits.length,
+        ...(rerankDegraded ? { rerankDegraded: true } : {}),
+        ...(rerankReason === undefined ? {} : { rerankReason })
+      })
     }
   }
 
   async searchMulti(kbIds: readonly string[], input: KbMultiSearchInput): Promise<KbMultiSearchResult> {
+    const startedAt = performance.now()
     const ids = dedupeKbIds(kbIds)
     const queryImage = validateQueryMedia(input.queryImage, 'queryImage')
     const queryAudio = validateQueryMedia(input.queryAudio, 'queryAudio')
@@ -10534,9 +12009,11 @@ export class KbService {
       throw new InvalidArgumentError('queryImage and queryAudio cannot be combined')
     }
     if (queryImage !== undefined || queryAudio !== undefined) {
-      return this.searchMultiWithMedia(ids, input, queryImage, queryAudio)
+      return this.searchMultiWithMedia(ids, input, queryImage, queryAudio, startedAt)
     }
-    return this.runSearchMulti(ids, input, typeof input.query === 'string' ? input.query : '', undefined)
+    return this.runSearchMulti(ids, input, typeof input.query === 'string' ? input.query : '', undefined, {
+      startedAt
+    })
   }
 
   // ---- reading / navigation ----------------------------------------------
@@ -12268,7 +13745,7 @@ export class KbService {
       if (isInlineImageAsset(doc) && doc.parent_doc_id !== null) {
         await this.clearParentDirectPendingIfSatisfied(doc.kb_id, doc)
       }
-      this.invalidateKb(doc.kb_id)
+      this.applyDeletionToCache(doc.kb_id, plan.docs, plan.chunkIds)
       return { deleted: true, ...result }
     })
   }
@@ -12355,7 +13832,9 @@ export class KbService {
     this.multimodalOverflowTasks.clear()
     this.multimodalRecoverQueued = false
     this.multimodalPendingScan = undefined
-    const multimodalIdle = this.multimodalRunning
+    const multimodalIdle: Promise<void>[] = [...this.multimodalActiveDocs.values()]
+    if (this.multimodalRunning !== undefined) multimodalIdle.push(this.multimodalRunning)
+    if (this.multimodalRecoverRunning !== undefined) multimodalIdle.push(this.multimodalRecoverRunning)
     this.extensionRegistry.clear()
     this.enrichPending.clear()
     this.enrichGenerations.clear()
@@ -12375,6 +13854,8 @@ export class KbService {
     this.backfillTimers.clear()
     for (const abort of [...this.backfillWaiters]) abort()
     this.backfillWaiters.clear()
+    this.notifyBackfillCapacity()
+    this.backfillCapacityWaiters.clear()
     this.docSettleWaiters.clear()
     this.backfillTokens.clear()
     this.backfillTasks.clear()
@@ -12387,7 +13868,7 @@ export class KbService {
     this.reranker.dispose()
     const jobsDisposed = this.jobs.dispose()
     const pendingQueues = [...this.queues.values()]
-    if (multimodalIdle !== undefined) pendingQueues.push(multimodalIdle.then(() => undefined, () => undefined))
+    for (const idle of multimodalIdle) pendingQueues.push(idle.then(() => undefined, () => undefined))
     this.vectorizedKbs.clear()
     this.indexCache.clear()
     this.cacheVersions.clear()

@@ -16,7 +16,7 @@ import {
 } from '@chatluna/ui-kit'
 import { toast, useTranslate } from '@chatluna/ui-client/client'
 import { IconUpload } from '@tabler/icons-react'
-import { ingestFileKb, ingestTextKb, ingestUrlKb, ingestZipKb, reparseDocument } from './api.ts'
+import { ingestFileKb, ingestTextKb, ingestUrlKb, ingestZipKb } from './api.ts'
 import { formatBytes } from './format.ts'
 import { friendlyErrorMessage, friendlyErrorText, friendlyTextOr } from './friendly-error.ts'
 import type { KbIngestResultView, KbZipBatchResult } from './types.ts'
@@ -25,6 +25,7 @@ const MAX_BATCH_FILES = 20
 const MAX_FILE_MB = 50
 const MAX_FILE_BYTES = MAX_FILE_MB * 1024 * 1024
 const MAX_ZIP_REASON_ROWS = 30
+const MAX_BATCH_CONCURRENCY = 3
 
 type IngestMode = 'file' | 'text' | 'url'
 type FileStatus = 'queued' | 'uploading' | 'done' | 'failed'
@@ -131,36 +132,41 @@ export function IngestDialog({
     )
   }
 
+  const uploadItem = async (item: FileQueueItem) => {
+    updateItem(item.id, { status: 'uploading', error: undefined })
+    try {
+      if (isZipFile(item.file)) {
+        const zipBatch = await ingestZipKb(kbId, item.file, { fileName: item.file.name })
+        updateItem(item.id, { status: 'done', zipBatch, error: undefined })
+        return
+      }
+      const result = await ingestFileKb(kbId, item.file, { title: item.title })
+      if (result.doc.status === 'failed') {
+        throw new Error(friendlyTextOr(result.doc.errorMessage, t, t('ingest.parseFailed')))
+      }
+      updateItem(item.id, { status: 'done', error: undefined })
+    } catch (reason) {
+      updateItem(item.id, { status: 'failed', error: friendlyErrorMessage(reason, t) })
+    }
+  }
+
   const runBatch = async (batch: readonly FileQueueItem[]) => {
     processingRef.current = true
     setProcessing(true)
     try {
-      for (const item of batch) {
-        if (item.status !== 'queued') continue
-        updateItem(item.id, { status: 'uploading', error: undefined })
-        try {
-          if (isZipFile(item.file)) {
-            const zipBatch = await ingestZipKb(kbId, item.file, { fileName: item.file.name })
-            updateItem(item.id, { status: 'done', zipBatch, error: undefined })
-            continue
-          }
-          const result = await ingestFileKb(kbId, item.file, { title: item.title })
-          if (
-            !result.indexed &&
-            result.doc.status !== 'completed' &&
-            result.doc.kind !== 'image' &&
-            result.doc.kind !== 'audio'
-          ) {
-            const reparsed = await reparseDocument(result.doc.id)
-            if (reparsed.doc.status === 'failed') {
-              throw new Error(friendlyTextOr(reparsed.doc.errorMessage, t, t('ingest.parseFailed')))
-            }
-          }
-          updateItem(item.id, { status: 'done', error: undefined })
-        } catch (reason) {
-          updateItem(item.id, { status: 'failed', error: friendlyErrorMessage(reason, t) })
+      const pending = batch.filter((item) => item.status === 'queued')
+      let cursor = 0
+      const worker = async (): Promise<void> => {
+        for (;;) {
+          const index = cursor
+          cursor += 1
+          const item = pending[index]
+          if (item === undefined) return
+          await uploadItem(item)
         }
       }
+      const lanes = Math.min(MAX_BATCH_CONCURRENCY, pending.length)
+      await Promise.all(Array.from({ length: lanes }, () => worker()))
     } finally {
       processingRef.current = false
       setProcessing(false)

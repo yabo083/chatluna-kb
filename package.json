@@ -1,6 +1,6 @@
 {
   "name": "chatluna-plugin-kb",
-  "version": "3.0.0-alpha.2",
+  "version": "3.0.0-alpha.3",
   "description": "ChatLuna v2 纯 v2 私人知识库插件：两表存储、Worker 解析、懒索引、混合召回与多模态检索",
   "type": "module",
   "license": "AGPL-3.0-only",

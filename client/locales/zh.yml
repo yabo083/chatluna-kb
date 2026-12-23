@@ -531,7 +531,7 @@ settings.eg2TextUrl: 文本节点地址（Node A）
 settings.eg2TextUrlPlaceholder: http://127.0.0.1:18089
 settings.eg2TextUrlHint: 负责文本与查询向量嵌入；留空恢复默认地址。
 settings.eg2MultimodalUrl: 多模态节点地址（Node B）
-settings.eg2MultimodalUrlPlaceholder: http://127.0.0.1:18099
+settings.eg2MultimodalUrlPlaceholder: http://10.126.126.2:18099
 settings.eg2MultimodalUrlHint: 负责图片、音频与直接多模态索引；留空恢复默认地址。
 settings.eg2ApiKey: API Key
 settings.eg2ApiKeyPlaceholder: 输入新的 API Key（留空保持不变）
@@ -826,3 +826,142 @@ onboarding.back: 上一步
 onboarding.next: 下一步
 onboarding.nextToConnect: 下一步：配置并测试
 onboarding.stayStandard: 留在标准模式（跟随框架 @embed）
+workbench.tabsLabel: 工作台视图切换
+workbench.tab.documents: 文档
+workbench.tab.diagnostics: 检索调试
+actions.retryParse: 重试解析
+doclist.noFailureReason: 未记录失败原因
+searchPanel.title: 检索调试
+searchPanel.hint: 直接调用探针与检索接口，查看命中状态、有效词项、筛选条件、每条命中的得分构成与分阶段耗时。
+searchPanel.queryLabel: 查询内容
+searchPanel.queryPlaceholder: 输入检索词或问题…
+searchPanel.queryRequired: 请输入查询内容
+searchPanel.modeLabel: 检索模式
+searchPanel.mode.hybrid: 混合检索
+searchPanel.mode.keyword: 关键词检索
+searchPanel.folderLabel: 文件夹
+searchPanel.folderPlaceholder: 例如：Projects/Notes
+searchPanel.kindLabel: 文档类型
+searchPanel.kindAny: 不限类型
+searchPanel.tagsLabel: 标签
+searchPanel.tagsPlaceholder: 多个标签用英文逗号分隔
+searchPanel.tagsHint: 留空表示不按标签筛选。
+searchPanel.asOfLabel: 生效日期
+searchPanel.asOfHint: 按该日期判断文档有效期；留空表示不限制。
+searchPanel.search: 执行检索
+searchPanel.searching: 检索中…
+searchPanel.probe: 探针测试
+searchPanel.probing: 测试中…
+searchPanel.probeFailed: '探针失败：{message}'
+searchPanel.failed: '检索失败：{message}'
+searchPanel.probe.title: 探针结果
+searchPanel.probe.matched: 命中
+searchPanel.probe.missed: 未命中
+searchPanel.probe.state.ready: 索引就绪
+searchPanel.probe.state.warming: 索引预热中
+searchPanel.probe.reason.empty_query: 查询为空
+searchPanel.probe.reason.low_signal_query: 关键词信号不足
+searchPanel.probe.terms: 有效词项
+searchPanel.probe.matchedTerms: 命中词项数
+searchPanel.probe.hitCount: 命中分块数
+searchPanel.probe.score: 最高得分
+searchPanel.probe.elapsed: 客户端耗时
+searchPanel.probe.warmingHint: 索引尚未加载，探针未阻塞等待；后台预热完成后再次测试即可得到实际结果。
+searchPanel.resultTitle: 检索结果
+searchPanel.degraded: 降级
+searchPanel.degradedHint: 本次检索有通道不可用，仅返回可用通道的结果。
+searchPanel.rerankDegraded: 重排降级
+searchPanel.rerankDegradedNote: '重排未生效（{reason}），结果按 RRF 顺序返回。'
+searchPanel.elapsed: '耗时 {ms}'
+searchPanel.termsLabel: 检索词项
+searchPanel.noTerms: 无
+searchPanel.hitCount: 命中数
+searchPanel.candidates.bm25: BM25 候选
+searchPanel.candidates.vector: 向量候选
+searchPanel.candidates.fused: 融合候选
+searchPanel.candidates.returned: 最终返回
+searchPanel.degradeReasonLabel: 降级原因
+searchPanel.degradeReason.embed_unavailable: Embedding 不可用
+searchPanel.degradeReason.empty_query: 查询为空
+searchPanel.degradeReason.vector_unavailable: 向量服务不可用
+searchPanel.timingsTitle: 阶段耗时
+searchPanel.timingsUnavailable: 当前服务端未返回阶段耗时诊断。
+searchPanel.timing.indexLoad: 索引加载
+searchPanel.timing.bm25: BM25
+searchPanel.timing.embed: 查询向量化
+searchPanel.timing.vector: 向量检索
+searchPanel.timing.rerank: 重排
+searchPanel.timing.total: 总计
+searchPanel.empty: 未找到匹配的分块
+searchPanel.emptyHint: 调整查询词或筛选条件后重试。
+searchPanel.idleHint: 输入查询内容后执行检索或探针测试，即可在此查看调试信息。
+searchPanel.hit.bm25: BM25
+searchPanel.hit.vector: Vector
+searchPanel.hit.rrf: RRF
+searchPanel.hit.rerank: Rerank
+searchPanel.rerankReason.timeout: 超时
+searchPanel.rerankReason.invalidResponse: 响应无效
+searchPanel.rerankReason.modelUnavailable: 模型不可用
+searchPanel.rerankReason.upstreamError: 上游错误
+searchPanel.rerankReason.circuitOpen: 熔断开启
+searchPanel.rerankReason.concurrencyLimited: 并发受限
+searchPanel.rerankReason.degraded: 已降级
+metrics.title: 实时指标
+metrics.hint: 读取当前后台队列、BM25 缓存、重排熔断与失败文档快照；不会执行外部探活请求。
+metrics.refresh: 刷新指标
+metrics.refreshing: 刷新中…
+metrics.loading: 正在读取指标…
+metrics.loadFailed: '读取指标失败：{message}'
+metrics.section.queues: 后台队列
+metrics.section.bm25: BM25 索引缓存
+metrics.section.reranker: 重排熔断状态
+metrics.section.eg2: EG2 节点健康
+metrics.section.failedItems: 失败文档明细
+metrics.queue.parserPool: 解析池
+metrics.queue.vectorSync: 向量同步
+metrics.queue.transcribe: 转写/识别队列
+metrics.queue.multimodalDirect: 多模态直出队列
+metrics.queue.enrich: 文档增强队列
+metrics.queue.workers: 工作线程
+metrics.queue.active: 执行中
+metrics.queue.pending: 排队中
+metrics.queue.completed: 已完成
+metrics.queue.failed: 失败
+metrics.queue.dropped: 已丢弃
+metrics.bm25.cached: 已缓存知识库
+metrics.bm25.cachedValue: '{cached} / {max}'
+metrics.bm25.chunks: 已缓存分块
+metrics.bm25.chunksValue: '{chunks} / {max}'
+metrics.bm25.hits: 命中次数
+metrics.bm25.misses: 未命中次数
+metrics.bm25.evictions: 淘汰次数
+metrics.bm25.empty: 尚未缓存任何索引。
+metrics.bm25.entryFacts: '{docs} 篇 · {chunks} 分块 · {terms} 词项 · 构建 {ms} ms'
+metrics.reranker.state: 熔断状态
+metrics.reranker.disabled: 未启用重排
+metrics.reranker.state.CLOSED: 正常
+metrics.reranker.state.OPEN: 熔断开启
+metrics.reranker.state.HALF_OPEN: 半开探测
+metrics.reranker.failures: 连续失败
+metrics.reranker.backoffLevel: 退避级别
+metrics.reranker.inFlight: 进行中请求
+metrics.reranker.probeInFlight: 探测中
+metrics.reranker.openedUntil: 熔断截止时间
+metrics.reranker.lastReason: 最近原因
+metrics.reranker.reason.timeout: 超时
+metrics.reranker.reason.invalidResponse: 响应无效
+metrics.reranker.reason.modelUnavailable: 模型不可用
+metrics.reranker.reason.upstreamError: 上游错误
+metrics.reranker.reason.circuitOpen: 熔断开启
+metrics.reranker.reason.concurrencyLimited: 并发受限
+metrics.reranker.reason.degraded: 已降级
+metrics.eg2.state: 运行状态
+metrics.eg2.disabled: 未启用 EG2
+metrics.eg2.topology: 节点拓扑
+metrics.eg2.nodeA: 节点 A
+metrics.eg2.nodeB: 节点 B
+metrics.eg2.cooldownRemaining: '冷却中 {seconds}s'
+metrics.failedItems.loadFailed: '读取后台任务失败：{message}'
+metrics.failedItems.empty: 近期后台任务没有失败文档。
+metrics.failedItems.unknownReason: 未记录失败原因
+metrics.failedItems.more: '其余 {count} 条未显示'

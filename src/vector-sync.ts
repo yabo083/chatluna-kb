@@ -14,14 +14,27 @@
 
 import type { VectorItem, VectorStore } from '@chatluna/vector'
 import { chunkIndexText } from './chunker.ts'
+import { normalizeFolderPath } from './folder-path.ts'
 import type { KbStore } from './store.ts'
+import { sanitizeTags } from './tags.ts'
 import type { KbChunkRow, KbDocumentRow, KbVectorPayload } from './types.ts'
 import { isRecord } from './unknown.ts'
 
 export const VECTOR_SYNC_CONCURRENCY = 2
 export const VECTOR_SYNC_PENDING_LIMIT = 200
+export const VECTOR_SYNC_MAX_BATCH_CHUNKS = 64
+export const VECTOR_SYNC_MAX_BATCH_CHARS = 64_000
+export const VECTOR_SYNC_MAX_BATCH_CHUNKS_HARD_LIMIT = 512
+export const VECTOR_SYNC_MAX_UPSERT_ITEMS = 256
 const VECTOR_SYNC_TIMEOUT_MS = 30_000
+const VECTOR_SYNC_MAX_EMBED_TIMEOUT_MS = 180_000
+const VECTOR_SYNC_MAX_UPSERT_TIMEOUT_MS = 120_000
 const EMBED_TEXT_MAX_CHARS = 4000
+
+function clampBatchLimit(value: number | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(value)))
+}
 
 export function vectorNamespace(kbId: string): string {
   return `kb:${kbId}`
@@ -31,19 +44,41 @@ export function vectorItemId(kbId: string, chunkId: string): string {
   return `kb:${kbId}:${chunkId}`
 }
 
+/**
+ * Compact filterable payload: only present values are emitted so legacy readers
+ * and storage size stay unaffected when a document has no folder/tags/validity.
+ */
 export function buildVectorPayload(doc: KbDocumentRow): KbVectorPayload {
-  return { docId: doc.id, effectiveFrom: doc.effective_from, effectiveUntil: doc.effective_until }
+  const folder = normalizeFolderPath(doc.folder_path)
+  const tags = sanitizeTags(parseMetaJson(doc.meta_json)['tags'])
+  return {
+    docId: doc.id,
+    ...(doc.effective_from === null || doc.effective_from === '' ? {} : { effectiveFrom: doc.effective_from }),
+    ...(doc.effective_until === null || doc.effective_until === '' ? {} : { effectiveUntil: doc.effective_until }),
+    kind: doc.kind,
+    ...(folder === '' ? {} : { folder }),
+    ...(tags.length === 0 ? {} : { tags })
+  }
 }
 
-/** Text vector payload with multimodal provenance fields for hit routing. */
-export function buildTextVectorPayload(doc: KbDocumentRow, chunk: { chunk_index: number }): KbVectorPayload {
+/** Text vector payload from a document-level base payload (reuse across a doc's chunks). */
+export function buildTextVectorPayloadFrom(
+  base: KbVectorPayload,
+  doc: KbDocumentRow,
+  chunk: { chunk_index: number }
+): KbVectorPayload {
   return {
-    ...buildVectorPayload(doc),
+    ...base,
     docKind: doc.kind,
     chunkIndex: chunk.chunk_index,
     matchSource: 'text',
     embedMode: 'text'
   }
+}
+
+/** Text vector payload with multimodal provenance fields for hit routing. */
+export function buildTextVectorPayload(doc: KbDocumentRow, chunk: { chunk_index: number }): KbVectorPayload {
+  return buildTextVectorPayloadFrom(buildVectorPayload(doc), doc, chunk)
 }
 
 /** Parse `meta_json` as an object, tolerating malformed legacy rows. */
@@ -82,6 +117,20 @@ export interface VectorSyncOptions {
   warn: (message: string) => void
   /** Serialize metadata commits with foreground per-KB mutations. */
   runExclusive: (kbId: string, task: () => Promise<void>) => Promise<void>
+  /** Max chunks per embed call; clamped to [1, 512]. */
+  maxBatchChunks?: number | undefined
+  /** Max total embedding text chars per embed call. */
+  maxBatchChars?: number | undefined
+  /** Base per-call timeout; widened for larger batches. */
+  timeoutMs?: number | undefined
+}
+
+export interface VectorSyncStats {
+  activeCount: number
+  pendingCount: number
+  completedCount: number
+  failedCount: number
+  droppedCount: number
 }
 
 export interface VectorSyncJob {
@@ -124,12 +173,18 @@ export class VectorSyncManager {
   private readonly onDocUpdated: VectorSyncOptions['onDocUpdated']
   private readonly warn: VectorSyncOptions['warn']
   private readonly runExclusive: VectorSyncOptions['runExclusive']
-  private readonly timeoutMs = VECTOR_SYNC_TIMEOUT_MS
+  private readonly timeoutMs: number
+  private readonly maxBatchChunks: number
+  private readonly maxBatchChars: number
   private readonly states = new Map<string, DocState>()
   private readonly pendingOrder: string[] = []
   private readonly timeouts = new Set<TimeoutWaiter>()
-  private pendingCount = 0
+  private readonly capacityWaiters = new Set<() => void>()
+  private pendingJobCount = 0
   private activeCount = 0
+  private completedCount = 0
+  private failedCount = 0
+  private droppedCount = 0
   private disposed = false
 
   constructor(options: VectorSyncOptions) {
@@ -140,19 +195,74 @@ export class VectorSyncManager {
     this.onDocUpdated = options.onDocUpdated
     this.warn = options.warn
     this.runExclusive = options.runExclusive
+    this.maxBatchChunks = clampBatchLimit(
+      options.maxBatchChunks,
+      VECTOR_SYNC_MAX_BATCH_CHUNKS,
+      1,
+      VECTOR_SYNC_MAX_BATCH_CHUNKS_HARD_LIMIT
+    )
+    const maxChars = options.maxBatchChars
+    this.maxBatchChars = maxChars === undefined || !Number.isFinite(maxChars)
+      ? VECTOR_SYNC_MAX_BATCH_CHARS
+      : Math.max(1, Math.trunc(maxChars))
+    this.timeoutMs = clampBatchLimit(options.timeoutMs, VECTOR_SYNC_TIMEOUT_MS, 1, VECTOR_SYNC_MAX_EMBED_TIMEOUT_MS)
+  }
+
+  /** Read-only queue counters for observability (`/api/kb/metrics`). */
+  getStats(): VectorSyncStats {
+    return {
+      activeCount: this.activeCount,
+      pendingCount: this.pendingJobCount,
+      completedCount: this.completedCount,
+      failedCount: this.failedCount,
+      droppedCount: this.droppedCount
+    }
+  }
+
+  /** Current queued job count (excludes running jobs); used for backpressure. */
+  get pendingCount(): number {
+    return this.pendingJobCount
+  }
+
+  /** Resolve once the queued job count is strictly below `limit` (or on dispose/abort). */
+  waitForPendingBelow(limit: number, signal?: AbortSignal): Promise<void> {
+    if (this.disposed || limit <= 0 || this.pendingJobCount < limit || signal?.aborted === true) {
+      return Promise.resolve()
+    }
+    const { promise, resolve } = Promise.withResolvers<void>()
+    let settled = false
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      this.capacityWaiters.delete(check)
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }
+    const check = (): void => {
+      if (!this.disposed && this.pendingJobCount >= limit) return
+      finish()
+    }
+    const onAbort = (): void => finish()
+    this.capacityWaiters.add(check)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    return promise
+  }
+
+  private notifyCapacity(): void {
+    for (const waiter of [...this.capacityWaiters]) waiter()
   }
 
   /**
    * Queue (or coalesce into) the latest vector job for a document. New saves
    * replace the pending payload while preserving unexecuted removals.
    */
-  schedule(job: VectorSyncJob): void {
-    if (this.disposed || this.vector === undefined) return
+  schedule(job: VectorSyncJob): boolean {
+    if (this.disposed || this.vector === undefined) return false
     const removeIds = (job.removeChunkIds ?? []).filter((id) => id !== '')
     const subset = job.chunkIds === undefined
       ? undefined
       : [...new Set(job.chunkIds.filter((id) => id !== ''))]
-    if (subset !== undefined && subset.length === 0 && removeIds.length === 0) return
+    if (subset !== undefined && subset.length === 0 && removeIds.length === 0) return true
     let state = this.states.get(job.docId)
     if (state === undefined) {
       state = { kbId: job.kbId, generation: 0, pending: undefined, running: undefined }
@@ -178,10 +288,11 @@ export class VectorSyncManager {
       }
       this.prunePending(job.docId, state)
     } else {
-      if (this.pendingCount >= VECTOR_SYNC_PENDING_LIMIT) {
+      if (this.pendingJobCount >= VECTOR_SYNC_PENDING_LIMIT) {
+        this.droppedCount += 1
         this.warn(`vector sync queue full (${VECTOR_SYNC_PENDING_LIMIT}); deferring document ${job.docId}`)
         this.cleanupState(job.docId, state)
-        return
+        return false
       }
       state.pending = {
         kbId: job.kbId,
@@ -191,10 +302,11 @@ export class VectorSyncManager {
         vectorize: job.vectorize,
         chunkIds: subset
       }
-      this.pendingCount += 1
+      this.pendingJobCount += 1
       if (!this.pendingOrder.includes(job.docId)) this.pendingOrder.push(job.docId)
     }
     this.pump()
+    return true
   }
 
   /** Supersede pending/in-flight work for one document (deleteDoc, new save start). */
@@ -242,8 +354,9 @@ export class VectorSyncManager {
     }
     this.states.clear()
     this.pendingOrder.length = 0
-    this.pendingCount = 0
+    this.pendingJobCount = 0
     this.activeCount = 0
+    this.notifyCapacity()
   }
 
   private prunePending(docId: string, state: DocState): void {
@@ -251,9 +364,10 @@ export class VectorSyncManager {
     if (pending === undefined) return
     if (pending.vectorize || pending.removeChunkIds.length > 0) return
     state.pending = undefined
-    this.pendingCount -= 1
+    this.pendingJobCount -= 1
     const index = this.pendingOrder.indexOf(docId)
     if (index !== -1) this.pendingOrder.splice(index, 1)
+    this.notifyCapacity()
     this.cleanupState(docId, state)
   }
 
@@ -264,7 +378,7 @@ export class VectorSyncManager {
 
   private pump(): void {
     if (this.disposed) return
-    while (this.activeCount < VECTOR_SYNC_CONCURRENCY && this.pendingCount > 0) {
+    while (this.activeCount < VECTOR_SYNC_CONCURRENCY && this.pendingJobCount > 0) {
       const index = this.findRunnableIndex()
       if (index === -1) return
       const docId = this.pendingOrder[index]
@@ -280,7 +394,8 @@ export class VectorSyncManager {
       }
       state.pending = undefined
       this.pendingOrder.splice(index, 1)
-      this.pendingCount -= 1
+      this.pendingJobCount -= 1
+      this.notifyCapacity()
       this.activeCount += 1
       const task = this.runJob(state, job)
       state.running = task
@@ -316,13 +431,13 @@ export class VectorSyncManager {
     return !this.disposed && state.generation === job.generation
   }
 
-  private raceTimeout<T>(label: string, promise: Promise<T>): Promise<T> {
+  private raceTimeout<T>(label: string, promise: Promise<T>, timeoutMs = this.timeoutMs): Promise<T> {
     const { promise: raced, resolve, reject } = Promise.withResolvers<T>()
     const waiter: TimeoutWaiter = {
       timer: setTimeout(() => {
         this.timeouts.delete(waiter)
-        reject(new Error(`${label} timed out after ${this.timeoutMs}ms`))
-      }, this.timeoutMs),
+        reject(new Error(`${label} timed out after ${timeoutMs}ms`))
+      }, timeoutMs),
       reject
     }
     this.timeouts.add(waiter)
@@ -339,6 +454,88 @@ export class VectorSyncManager {
       }
     )
     return raced
+  }
+
+  private embedTimeoutFor(batchChunks: number): number {
+    return Math.min(
+      VECTOR_SYNC_MAX_EMBED_TIMEOUT_MS,
+      this.timeoutMs + Math.max(0, batchChunks) * 500
+    )
+  }
+
+  private upsertTimeoutFor(itemCount: number): number {
+    return Math.min(
+      VECTOR_SYNC_MAX_UPSERT_TIMEOUT_MS,
+      this.timeoutMs + Math.min(itemCount, VECTOR_SYNC_MAX_BATCH_CHUNKS_HARD_LIMIT) * 50
+    )
+  }
+
+  /** Split chunk positions into bounded batches by count and total text chars. */
+  private planBatches(texts: readonly string[]): number[][] {
+    const batches: number[][] = []
+    let current: number[] = []
+    let chars = 0
+    for (let index = 0; index < texts.length; index += 1) {
+      const length = (texts[index] ?? '').length
+      if (
+        current.length > 0 &&
+        (current.length >= this.maxBatchChunks || chars + length > this.maxBatchChars)
+      ) {
+        batches.push(current)
+        current = []
+        chars = 0
+      }
+      current.push(index)
+      chars += length
+    }
+    if (current.length > 0) batches.push(current)
+    return batches
+  }
+
+  /**
+   * Embed a document's texts in bounded batches; returns embeddings aligned to
+   * `texts`, or undefined when the job was superseded mid-way.
+   */
+  private async embedTextsBatched(
+    state: DocState,
+    job: PendingJob,
+    doc: KbDocumentRow,
+    texts: readonly string[]
+  ): Promise<number[][] | undefined> {
+    const batches = this.planBatches(texts)
+    const embeddings: number[][] = new Array<number[]>(texts.length)
+    for (const batch of batches) {
+      if (!this.isCurrent(state, job)) return undefined
+      const batchTexts = batch.map((index) => texts[index] ?? '')
+      const vectors = await this.raceTimeout(
+        'vector embed',
+        this.embedTexts(job.kbId, doc, batchTexts),
+        this.embedTimeoutFor(batchTexts.length)
+      )
+      if (!this.isCurrent(state, job)) return undefined
+      if (vectors.length !== batch.length) throw new Error('missing embedding for chunk')
+      for (let local = 0; local < batch.length; local += 1) {
+        const position = batch[local]
+        const vector = vectors[local]
+        if (position === undefined || vector === undefined) throw new Error('missing embedding for chunk')
+        embeddings[position] = vector
+      }
+    }
+    return embeddings
+  }
+
+  /** Upsert items in bounded slices; large documents never exceed provider limits. */
+  private async upsertItemsBatched(kbId: string, items: readonly VectorItem[]): Promise<void> {
+    const vector = this.vector
+    if (vector === undefined || items.length === 0) return
+    for (let offset = 0; offset < items.length; offset += VECTOR_SYNC_MAX_UPSERT_ITEMS) {
+      const slice = items.slice(offset, offset + VECTOR_SYNC_MAX_UPSERT_ITEMS)
+      await this.raceTimeout(
+        'vector upsert',
+        vector.upsert(vectorNamespace(kbId), slice),
+        this.upsertTimeoutFor(slice.length)
+      )
+    }
   }
 
   private async removeVectors(kbId: string, chunkIds: readonly string[]): Promise<void> {
@@ -402,10 +599,12 @@ export class VectorSyncManager {
   private async runJob(state: DocState, job: PendingJob): Promise<void> {
     try {
       await this.executeJob(state, job)
+      if (!this.disposed) this.completedCount += 1
     } catch (error) {
       if (this.disposed) return
       const message = error instanceof Error ? error.message : String(error)
       this.warn(`vector sync failed for document ${job.docId}: ${message}`)
+      this.failedCount += 1
     }
   }
 
@@ -467,11 +666,8 @@ export class VectorSyncManager {
 
     const texts = await this.buildEmbeddingTexts(job.kbId, doc, chunks)
     if (!this.isCurrent(state, job)) return
-    const embeddings = await this.raceTimeout(
-      'vector embed',
-      this.embedTexts(job.kbId, doc, texts)
-    )
-    if (!this.isCurrent(state, job)) return
+    const embeddings = await this.embedTextsBatched(state, job, doc, texts)
+    if (embeddings === undefined || !this.isCurrent(state, job)) return
 
     const latest = await this.store.getDocument(doc.id)
     if (!this.isCurrent(state, job)) return
@@ -479,6 +675,7 @@ export class VectorSyncManager {
     const latestMeta = parseMetaJson(latest.meta_json)
     if (latestMeta['vectorPending'] !== true) return
 
+    const basePayload = buildVectorPayload(latest)
     const items: VectorItem[] = []
     for (let index = 0; index < chunks.length; index += 1) {
       const chunk = chunks[index]
@@ -487,10 +684,10 @@ export class VectorSyncManager {
       items.push({
         id: vectorItemId(job.kbId, chunk.id),
         embedding,
-        payload: buildTextVectorPayload(latest, chunk)
+        payload: buildTextVectorPayloadFrom(basePayload, latest, chunk)
       })
     }
-    await this.raceTimeout('vector upsert', vector.upsert(vectorNamespace(job.kbId), items))
+    await this.upsertItemsBatched(job.kbId, items)
 
     const chunkIds = chunks.map((chunk) => chunk.id)
     if (this.disposed) return
@@ -572,12 +769,10 @@ export class VectorSyncManager {
 
     const texts = await this.buildEmbeddingTexts(job.kbId, doc, chunks)
     if (!this.isCurrent(state, job)) return
-    const embeddings = await this.raceTimeout(
-      'vector embed',
-      this.embedTexts(job.kbId, doc, texts)
-    )
-    if (!this.isCurrent(state, job)) return
+    const embeddings = await this.embedTextsBatched(state, job, doc, texts)
+    if (embeddings === undefined || !this.isCurrent(state, job)) return
 
+    const basePayload = buildVectorPayload(doc)
     const items: VectorItem[] = []
     for (let index = 0; index < chunks.length; index += 1) {
       const chunk = chunks[index]
@@ -586,10 +781,10 @@ export class VectorSyncManager {
       items.push({
         id: vectorItemId(job.kbId, chunk.id),
         embedding,
-        payload: buildTextVectorPayload(doc, chunk)
+        payload: buildTextVectorPayloadFrom(basePayload, doc, chunk)
       })
     }
-    await this.raceTimeout('vector upsert', vector.upsert(vectorNamespace(job.kbId), items))
+    await this.upsertItemsBatched(job.kbId, items)
     if (this.disposed) return
     const upsertedIds = chunks.map((chunk) => chunk.id)
     if (!this.isCurrent(state, job)) {

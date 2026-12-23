@@ -5,14 +5,14 @@
 
 .DESCRIPTION
     固定使用 venv 中的 egemma2.exe 和模型目录，后台隐藏运行并等待 /health 就绪。
-    服务监听指定地址，向量接口需要 Bearer 密钥；密钥来自环境变量或本地文件，
+    服务监听 EasyTier 地址，向量接口需要 Bearer 密钥；密钥来自环境变量或本地文件，
     脚本不会把密钥打印出来，也不会通过命令行参数传递，避免进程列表泄漏。
 
 .PARAMETER BaseDir
-    基础目录，默认 $HOME/eg2。
+    基础目录，默认 E:\Models\eg2。
 
 .PARAMETER BindAddress
-    监听地址，默认 127.0.0.1。
+    监听地址，默认 EasyTier 地址 10.126.126.2。
 
 .PARAMETER Port
     监听端口，默认 18099。
@@ -29,10 +29,10 @@
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()]
-    [string]$BaseDir = (Join-Path $HOME 'eg2'),
+    [string]$BaseDir = 'E:\Models\eg2',
 
     [ValidateNotNullOrEmpty()]
-    [string]$BindAddress = '127.0.0.1',
+    [string]$BindAddress = '10.126.126.2',
 
     [ValidateRange(1, 65535)]
     [int]$Port = 18099,

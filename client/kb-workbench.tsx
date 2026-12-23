@@ -13,6 +13,10 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Tooltip,
   TooltipContent,
   TooltipTrigger
@@ -55,6 +59,7 @@ import { friendlyErrorMessage, friendlyTextOr } from './friendly-error.ts'
 import { isActiveJobEntry, isTerminalJobStatus, useKbJobTracker } from './kb-job.ts'
 import { KbJobProgressPanel } from './kb-job-progress.tsx'
 import { MultimodalSearch } from './multimodal-search.tsx'
+import { SearchPanel } from './search-panel.tsx'
 import type {
   KbDocStatus,
   KbDocumentListView,
@@ -64,6 +69,7 @@ import type {
 } from './types.ts'
 
 type StatusFilter = 'all' | KbDocStatus
+type WorkbenchTab = 'documents' | 'diagnostics'
 type ConfirmAction =
   | { kind: 'delete'; docId: string; title: string }
   | { kind: 'rebuild' }
@@ -216,6 +222,7 @@ export function KbWorkbench({
   const [confirm, setConfirm] = React.useState<ConfirmAction>()
   const [propertiesOpen, setPropertiesOpen] = React.useState(false)
   const [multimodalOpen, setMultimodalOpen] = React.useState(false)
+  const [wbTab, setWbTab] = React.useState<WorkbenchTab>('documents')
   const [reparsingIds, setReparsingIds] = React.useState<ReadonlySet<string>>(() => new Set())
   const reparsingRef = React.useRef<Set<string>>(new Set())
   const [previewFolderWidth, setPreviewFolderWidth] = React.useState<number>()
@@ -230,6 +237,7 @@ export function KbWorkbench({
 
   React.useEffect(() => {
     setMultimodalOpen(false)
+    setWbTab('documents')
   }, [kbId])
 
   const folderDataReady = folderData !== undefined && folderData.kbId === kbId
@@ -346,6 +354,11 @@ export function KbWorkbench({
       reparsingRef.current.delete(id)
       setReparsingIds(new Set(reparsingRef.current))
     })
+  }
+
+  const changeWorkbenchTab = (next: WorkbenchTab) => {
+    setWbTab(next)
+    if (next === 'diagnostics') setMultimodalOpen(false)
   }
 
   const handleTranscribePending = () => {
@@ -470,6 +483,13 @@ export function KbWorkbench({
 
   return (
     <div className="kb-workbench">
+      <Tabs
+        value={wbTab}
+        onValueChange={(value: unknown) =>
+          changeWorkbenchTab(value === 'diagnostics' ? 'diagnostics' : 'documents')
+        }
+        className="kb-workbench-tabs"
+      >
       {docId === undefined && (
         <header className="kb-workbench-head">
           <div className="kb-workbench-main kb-content-frame">
@@ -545,7 +565,7 @@ export function KbWorkbench({
                                 count: formatCompactInt(kbStats.totalChars)
                               })}
                             </span>
-                            {activeStatusFacts.map((fact) => (
+                            {wbTab === 'documents' && activeStatusFacts.map((fact) => (
                               <React.Fragment key={fact.status}>
                                 <span className="kb-fact-sep" aria-hidden="true">
                                   ·
@@ -593,6 +613,8 @@ export function KbWorkbench({
               )}
             </div>
             <div className="kb-head-actions kb-workbench-actions">
+              {wbTab === 'documents' && (
+                <>
               {folders.length > 0 && (
                 <Select
                   value={folderFilter === '' ? ALL_FOLDERS_OPTION : `${FOLDER_OPTION_PREFIX}${folderFilter}`}
@@ -691,6 +713,8 @@ export function KbWorkbench({
                   </span>
                 </Button>
               )}
+                </>
+              )}
               {devMode && (
                 <Button
                   variant="outline"
@@ -734,6 +758,12 @@ export function KbWorkbench({
               </Button>
             </div>
           </div>
+          <div className="kb-workbench-tabbar kb-content-frame">
+            <TabsList aria-label={t('workbench.tabsLabel')}>
+              <TabsTrigger value="documents">{t('workbench.tab.documents')}</TabsTrigger>
+              <TabsTrigger value="diagnostics">{t('workbench.tab.diagnostics')}</TabsTrigger>
+            </TabsList>
+          </div>
         </header>
       )}
 
@@ -769,6 +799,7 @@ export function KbWorkbench({
         />
       ) : (
         <>
+          <TabsContent value="documents" className="kb-tab-body">
           <div className={draggingFolder ? 'kb-docs-layout kb-docs-layout--resizing' : 'kb-docs-layout'}>
             {folders.length > 0 && (
               <>
@@ -868,8 +899,17 @@ export function KbWorkbench({
               </div>
             </div>
           </div>
+          </TabsContent>
+          <TabsContent value="diagnostics" className="kb-tab-body">
+            <div className="kb-docs-scroll">
+              <div className="kb-content-frame">
+                <SearchPanel key={kbId} kbId={kbId} onOpenDoc={onSelectDoc} />
+              </div>
+            </div>
+          </TabsContent>
         </>
       )}
+      </Tabs>
 
       {propertiesOpen && kbStats !== undefined && (
         <KbPropertiesDialog

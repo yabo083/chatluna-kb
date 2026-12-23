@@ -5839,3 +5839,641 @@
     transition: none;
   }
 }
+
+/* ---- 工作台分区标签（文档 / 检索调试） -------------------------------- */
+.kb-workbench-tabs {
+  display: flex;
+  min-block-size: 0;
+  min-inline-size: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0;
+}
+
+.kb-workbench-tabbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.kb-workbench-head [role='tablist'],
+.kb-workbench-head [data-slot='tabs-list'] {
+  border-block-end: 0;
+  border-bottom: 0;
+  box-shadow: none;
+}
+
+.kb-tab-body[hidden] {
+  display: none;
+}
+
+/* ---- 文档失败原因外显与快捷重试 ---------------------------------------- */
+.kb-doc-failure {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.3rem;
+  max-inline-size: 28rem;
+  margin: 0.25rem 0 0;
+  color: var(--destructive);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.kb-doc-failure-icon {
+  flex-shrink: 0;
+  margin-block-start: 0.12rem;
+}
+
+.kb-doc-failure-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.kb-doc-card .kb-doc-failure {
+  max-inline-size: 100%;
+}
+
+/* ---- 检索调试面板 ------------------------------------------------------ */
+.kb-sp {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.kb-sp-head {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.kb-sp-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.kb-sp-hint {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.kb-sp-form {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  background: var(--card);
+  padding: 0.8rem 0.9rem;
+}
+
+.kb-sp-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  align-items: start;
+  gap: 0.55rem 0.7rem;
+}
+
+.kb-sp-field {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.kb-sp-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.kb-sp-modes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--muted) 40%, transparent);
+  padding: 0.15rem;
+}
+
+.kb-sp-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 0.15rem);
+  background: transparent;
+  padding: 0.25rem 0.55rem;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.kb-sp-mode:hover:not(:disabled) {
+  color: var(--foreground);
+}
+
+.kb-sp-mode[aria-pressed='true'] {
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.kb-sp-mode:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.kb-sp-mode:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.kb-sp-kind-select {
+  inline-size: 100%;
+}
+
+.kb-sp-submit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.kb-sp-card {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  background: var(--card);
+  padding: 0.75rem 0.85rem;
+}
+
+.kb-sp-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.6rem;
+}
+
+.kb-sp-card-title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.kb-sp-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.kb-sp-badge-warn {
+  border-color: color-mix(in oklab, var(--status-warning) 45%, var(--border));
+  color: var(--status-warning);
+}
+
+.kb-sp-elapsed {
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kb-sp-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr));
+  gap: 0.45rem 0.75rem;
+  margin: 0;
+}
+
+.kb-sp-fact {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.kb-sp-fact-wide {
+  grid-column: 1 / -1;
+}
+
+.kb-sp-fact dt {
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+}
+
+.kb-sp-fact dd {
+  min-inline-size: 0;
+  margin: 0;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.kb-sp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.kb-sp-chip {
+  display: inline-flex;
+  max-inline-size: 100%;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 70%, transparent);
+  padding: 0.08rem 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+.kb-sp-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.kb-sp-timings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.kb-sp-timing-row {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) 4.5rem;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.75rem;
+}
+
+.kb-sp-timing-label {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.kb-sp-timing-track {
+  display: block;
+  block-size: 0.45rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 75%, transparent);
+}
+
+.kb-sp-timing-fill {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+}
+
+.kb-sp-timing-row[data-total='true'] .kb-sp-timing-label {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.kb-sp-timing-row[data-total='true'] .kb-sp-timing-fill {
+  background: color-mix(in oklab, var(--primary) 70%, var(--foreground));
+}
+
+.kb-sp-timing-value {
+  text-align: end;
+  white-space: nowrap;
+}
+
+.kb-sp-hits {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.kb-sp-hit {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  background: var(--card);
+  padding: 0.7rem 0.85rem;
+}
+
+.kb-sp-hit-head {
+  display: flex;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.35rem 0.6rem;
+}
+
+.kb-sp-hit-title {
+  min-inline-size: 0;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.kb-sp-hit-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--foreground);
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.kb-sp-hit-link:hover {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
+.kb-sp-hit-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+.kb-sp-snippet {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.kb-sp-scores {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  margin: 0;
+  padding-block-start: 0.35rem;
+  border-block-start: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
+}
+
+.kb-sp-score {
+  display: flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  font-size: 0.72rem;
+}
+
+.kb-sp-score dt {
+  color: var(--muted-foreground);
+}
+
+.kb-sp-score dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-sp-score-badge {
+  margin-inline-start: auto;
+}
+
+.kb-sp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 1.4rem 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  text-align: center;
+}
+
+.kb-sp-empty strong {
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.kb-sp-idle {
+  margin: 0;
+  padding: 0.9rem 0.15rem;
+  color: var(--muted-foreground);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+/* ---- 引擎实时指标 ------------------------------------------------------ */
+.kb-metrics-card {
+  gap: 0.75rem;
+}
+
+.kb-metrics-section-title {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.kb-metrics-queues {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: 0.5rem;
+}
+
+.kb-metrics-queue {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.3rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--muted) 25%, var(--card));
+  padding: 0.55rem 0.65rem;
+}
+
+.kb-metrics-queue-title {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kb-metrics-queue-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(4.5rem, 1fr));
+  gap: 0.25rem 0.5rem;
+  margin: 0;
+}
+
+.kb-metrics-queue-facts > div {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.05rem;
+}
+
+.kb-metrics-queue-facts dt {
+  color: var(--muted-foreground);
+  font-size: 0.68rem;
+}
+
+.kb-metrics-queue-facts dd {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.kb-metrics-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  gap: 0.4rem 0.75rem;
+  margin: 0;
+}
+
+.kb-metrics-facts > div {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.kb-metrics-facts dt {
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+}
+
+.kb-metrics-facts dd {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kb-metrics-cache-list {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-metrics-cache-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.2rem 0.6rem;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--muted) 35%, transparent);
+  padding: 0.3rem 0.5rem;
+  font-size: 0.75rem;
+}
+
+.kb-metrics-cache-name {
+  min-inline-size: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kb-metrics-cache-facts {
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+.kb-metrics-failed-list {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-metrics-failed-item {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 0.15rem;
+  border: 1px solid color-mix(in oklab, var(--destructive) 30%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--destructive) 5%, var(--card));
+  padding: 0.45rem 0.6rem;
+}
+
+.kb-metrics-failed-head {
+  display: flex;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.2rem 0.5rem;
+}
+
+.kb-metrics-failed-title {
+  min-inline-size: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kb-metrics-failed-job {
+  color: var(--muted-foreground);
+  font-size: 0.68rem;
+}
+
+.kb-metrics-failed-reason {
+  margin: 0;
+  color: var(--destructive);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .kb-sp-timing-row {
+    grid-template-columns: 4.5rem minmax(0, 1fr) 4rem;
+  }
+  .kb-sp-hit-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .kb-sp-score-badge {
+    margin-inline-start: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-sp-mode {
+    transition: none;
+  }
+}

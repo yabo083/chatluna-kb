@@ -14,15 +14,23 @@ import {
 } from '@chatluna/ui-kit'
 import { toast, useTranslate } from '@chatluna/ui-client/client'
 import { IconCheck, IconLoader2, IconRefresh } from '@tabler/icons-react'
-import { rebuildKbVectors, updateKb } from './api.ts'
+import { fetchKbJobs, fetchKbMetrics, rebuildKbVectors, updateKb } from './api.ts'
 import { COLORWAYS } from './colorways.ts'
 import type { ColorwayId } from './colorways.ts'
-import { formatInt } from './format.ts'
+import { formatInt, formatTime } from './format.ts'
 import { friendlyErrorMessage, friendlyTextOr } from './friendly-error.ts'
 import { isActiveJobEntry, useKbJobTracker } from './kb-job.ts'
 import { KbJobProgressPanel } from './kb-job-progress.tsx'
 import { KbSettingsPanel } from './kb-settings-panel.tsx'
-import type { KbEngineView, KbJobView, KbKbStatsView } from './types.ts'
+import { rerankReasonLabel } from './rerank-reasons.ts'
+import type {
+  KbEngineView,
+  KbJobView,
+  KbKbStatsView,
+  KbMetricsRerankerView,
+  KbMetricsView,
+  KbRerankSnapshotView
+} from './types.ts'
 
 type RoleKind = 'auto' | 'explicit' | 'unset'
 type Translate = (key: string, params?: Record<string, unknown>) => string
@@ -245,6 +253,453 @@ function EngineDiagnostics({
           />
         </div>
       )}
+    </section>
+  )
+}
+
+const MAX_FAILED_DOCS_SHOWN = 50
+
+interface FailedDocRow {
+  key: string
+  docId: string
+  title: string
+  reason: string
+  jobLabel: string
+}
+
+interface QueueFact {
+  label: string
+  value: number
+}
+
+interface QueueCardData {
+  key: string
+  title: string
+  facts: readonly QueueFact[]
+}
+
+function rerankerSnapshotOf(reranker: KbMetricsRerankerView): KbRerankSnapshotView | undefined {
+  return 'state' in reranker ? reranker : undefined
+}
+
+function QueueCard({ title, facts }: { title: string; facts: readonly QueueFact[] }) {
+  return (
+    <div className="kb-metrics-queue">
+      <h3 className="kb-metrics-queue-title">{title}</h3>
+      <dl className="kb-metrics-queue-facts">
+        {facts.map((fact) => (
+          <div key={fact.label}>
+            <dt>{fact.label}</dt>
+            <dd className="kb-num">{formatInt(fact.value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
+function EngineMetricsCard({ kbs }: { kbs: readonly KbKbStatsView[] }) {
+  const t = useTranslate('kb')
+  const [metrics, setMetrics] = React.useState<KbMetricsView>()
+  const [jobs, setJobs] = React.useState<readonly KbJobView[]>([])
+  const [metricsError, setMetricsError] = React.useState<{ reason: unknown }>()
+  const [jobsError, setJobsError] = React.useState<{ reason: unknown }>()
+  const [loading, setLoading] = React.useState(true)
+  const [tick, setTick] = React.useState(0)
+
+  React.useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    Promise.allSettled([
+      fetchKbMetrics({ signal: controller.signal }),
+      fetchKbJobs({}, { signal: controller.signal })
+    ]).then((results) => {
+      if (controller.signal.aborted) return
+      const metricsResult = results[0]
+      const jobsResult = results[1]
+      if (metricsResult.status === 'fulfilled') {
+        setMetrics(metricsResult.value)
+        setMetricsError(undefined)
+      } else {
+        setMetricsError({ reason: metricsResult.reason })
+      }
+      if (jobsResult.status === 'fulfilled') {
+        setJobs(jobsResult.value)
+        setJobsError(undefined)
+      } else {
+        setJobsError({ reason: jobsResult.reason })
+      }
+      setLoading(false)
+    })
+    return () => controller.abort()
+  }, [tick])
+
+  const metricsErrorText = React.useMemo(
+    () => (metricsError === undefined ? undefined : friendlyErrorMessage(metricsError.reason, t)),
+    [metricsError, t]
+  )
+  const jobsErrorText = React.useMemo(
+    () => (jobsError === undefined ? undefined : friendlyErrorMessage(jobsError.reason, t)),
+    [jobsError, t]
+  )
+
+  const failedRows = React.useMemo<readonly FailedDocRow[]>(() => {
+    const rows: FailedDocRow[] = []
+    for (const job of jobs) {
+      const items = job.failedItems ?? []
+      if (items.length === 0) continue
+      const jobLabel = job.title.trim() !== '' ? job.title : t(`jobs.kind.${job.kind}`)
+      for (const item of items) {
+        const rawTitle = typeof item.title === 'string' ? item.title.trim() : ''
+        const rawReason = item.reason.trim()
+        rows.push({
+          key: `${job.id}:${item.docId}:${rows.length}`,
+          docId: item.docId,
+          title: rawTitle === '' ? item.docId : rawTitle,
+          reason:
+            rawReason === ''
+              ? t('metrics.failedItems.unknownReason')
+              : friendlyTextOr(rawReason, t, rawReason),
+          jobLabel
+        })
+      }
+    }
+    return rows
+  }, [jobs, t])
+
+  const kbNameOf = (kbId: string): string => {
+    const kb = kbs.find((item) => item.kbId === kbId)
+    return kb === undefined || kb.name === '' ? kbId : kb.name
+  }
+
+  const snapshot = metrics === undefined ? undefined : rerankerSnapshotOf(metrics.reranker)
+  const rerankerLastReason =
+    snapshot === undefined
+      ? undefined
+      : rerankReasonLabel(snapshot.lastReason, 'metrics.reranker.reason', t)
+  const queueCards: readonly QueueCardData[] =
+    metrics === undefined
+      ? []
+      : [
+          {
+            key: 'parserPool',
+            title: t('metrics.queue.parserPool'),
+            facts: [
+              { label: t('metrics.queue.workers'), value: metrics.queues.parserPool.workers },
+              { label: t('metrics.queue.active'), value: metrics.queues.parserPool.active },
+              { label: t('metrics.queue.pending'), value: metrics.queues.parserPool.pending }
+            ]
+          },
+          {
+            key: 'vectorSync',
+            title: t('metrics.queue.vectorSync'),
+            facts: [
+              { label: t('metrics.queue.active'), value: metrics.queues.vectorSync.activeCount },
+              { label: t('metrics.queue.pending'), value: metrics.queues.vectorSync.pendingCount },
+              { label: t('metrics.queue.completed'), value: metrics.queues.vectorSync.completedCount },
+              { label: t('metrics.queue.failed'), value: metrics.queues.vectorSync.failedCount },
+              { label: t('metrics.queue.dropped'), value: metrics.queues.vectorSync.droppedCount }
+            ]
+          },
+          {
+            key: 'transcribe',
+            title: t('metrics.queue.transcribe'),
+            facts: [
+              { label: t('metrics.queue.active'), value: metrics.queues.transcribe.activeCount },
+              { label: t('metrics.queue.pending'), value: metrics.queues.transcribe.pendingCount }
+            ]
+          },
+          {
+            key: 'multimodalDirect',
+            title: t('metrics.queue.multimodalDirect'),
+            facts: [
+              { label: t('metrics.queue.active'), value: metrics.queues.multimodalDirect.activeCount },
+              { label: t('metrics.queue.pending'), value: metrics.queues.multimodalDirect.pendingCount }
+            ]
+          },
+          {
+            key: 'enrich',
+            title: t('metrics.queue.enrich'),
+            facts: [
+              { label: t('metrics.queue.active'), value: metrics.queues.enrich.activeCount },
+              { label: t('metrics.queue.pending'), value: metrics.queues.enrich.pendingCount }
+            ]
+          }
+        ]
+
+  const shownFailedRows = failedRows.slice(0, MAX_FAILED_DOCS_SHOWN)
+  const hiddenFailedCount = failedRows.length - shownFailedRows.length
+
+  return (
+    <section className="kb-engine-card kb-settings-card kb-metrics-card">
+      <div className="kb-engine-card-head">
+        <h2 className="kb-engine-card-title">{t('metrics.title')}</h2>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={loading}
+          onClick={() => setTick((value) => value + 1)}
+        >
+          {loading ? (
+            <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
+          ) : (
+            <IconRefresh size={14} aria-hidden="true" />
+          )}
+          <span>{loading ? t('metrics.refreshing') : t('metrics.refresh')}</span>
+        </Button>
+      </div>
+      <p className="kb-engine-hint">{t('metrics.hint')}</p>
+
+      {metricsErrorText !== undefined && (
+        <Alert variant="destructive">
+          <AlertDescription>{t('metrics.loadFailed', { message: metricsErrorText })}</AlertDescription>
+        </Alert>
+      )}
+      {loading && metrics === undefined && metricsErrorText === undefined && (
+        <p className="kb-muted">{t('metrics.loading')}</p>
+      )}
+
+      {metrics !== undefined && (
+        <>
+          <div className="kb-engine-section">
+            <h3 className="kb-metrics-section-title">{t('metrics.section.queues')}</h3>
+            <div className="kb-metrics-queues">
+              {queueCards.map((card) => (
+                <QueueCard key={card.key} title={card.title} facts={card.facts} />
+              ))}
+            </div>
+          </div>
+
+          <div className="kb-engine-section">
+            <h3 className="kb-metrics-section-title">{t('metrics.section.bm25')}</h3>
+            <dl className="kb-metrics-facts">
+              <div>
+                <dt>{t('metrics.bm25.cached')}</dt>
+                <dd className="kb-num">
+                  {t('metrics.bm25.cachedValue', {
+                    cached: formatInt(metrics.bm25Cache.cachedKbs),
+                    max: formatInt(metrics.bm25Cache.maxCachedKbs)
+                  })}
+                </dd>
+              </div>
+              <div>
+                <dt>{t('metrics.bm25.chunks')}</dt>
+                <dd className="kb-num">
+                  {t('metrics.bm25.chunksValue', {
+                    chunks: formatInt(metrics.bm25Cache.totalChunks),
+                    max: formatInt(metrics.bm25Cache.maxTotalChunks)
+                  })}
+                </dd>
+              </div>
+              <div>
+                <dt>{t('metrics.bm25.hits')}</dt>
+                <dd className="kb-num">{formatInt(metrics.bm25Cache.hits)}</dd>
+              </div>
+              <div>
+                <dt>{t('metrics.bm25.misses')}</dt>
+                <dd className="kb-num">{formatInt(metrics.bm25Cache.misses)}</dd>
+              </div>
+              <div>
+                <dt>{t('metrics.bm25.evictions')}</dt>
+                <dd className="kb-num">{formatInt(metrics.bm25Cache.evictions)}</dd>
+              </div>
+            </dl>
+            {metrics.bm25Cache.entries.length === 0 ? (
+              <p className="kb-muted">{t('metrics.bm25.empty')}</p>
+            ) : (
+              <ul className="kb-metrics-cache-list">
+                {metrics.bm25Cache.entries.map((entry) => (
+                  <li key={entry.kbId} className="kb-metrics-cache-item">
+                    <span className="kb-metrics-cache-name" title={kbNameOf(entry.kbId)}>
+                      {kbNameOf(entry.kbId)}
+                    </span>
+                    <span className="kb-metrics-cache-facts kb-num">
+                      {t('metrics.bm25.entryFacts', {
+                        docs: formatInt(entry.docCount),
+                        chunks: formatInt(entry.chunkCount),
+                        terms: formatInt(entry.termCount),
+                        ms: Math.round(entry.lastBuildMs)
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="kb-engine-section">
+            <h3 className="kb-metrics-section-title">{t('metrics.section.reranker')}</h3>
+            {snapshot === undefined ? (
+              <div className="kb-engine-rows">
+                <DiagnosticRow
+                  label={t('metrics.reranker.state')}
+                  value={
+                    <Badge variant="outline">{t('metrics.reranker.disabled')}</Badge>
+                  }
+                />
+              </div>
+            ) : (
+              <div className="kb-engine-rows">
+                <DiagnosticRow
+                  label={t('metrics.reranker.state')}
+                  value={
+                    <Badge
+                      variant={snapshot.state === 'CLOSED' ? 'secondary' : 'destructive'}
+                    >
+                      {t(`metrics.reranker.state.${snapshot.state}`)}
+                    </Badge>
+                  }
+                />
+                <DiagnosticRow
+                  label={t('metrics.reranker.failures')}
+                  value={<span className="kb-num">{formatInt(snapshot.failures)}</span>}
+                />
+                <DiagnosticRow
+                  label={t('metrics.reranker.backoffLevel')}
+                  value={<span className="kb-num">{formatInt(snapshot.backoffLevel)}</span>}
+                />
+                <DiagnosticRow
+                  label={t('metrics.reranker.inFlight')}
+                  value={
+                    <span className="kb-num">
+                      {formatInt(snapshot.inFlight)}
+                      {snapshot.probeInFlight ? ` · ${t('metrics.reranker.probeInFlight')}` : ''}
+                    </span>
+                  }
+                />
+                <DiagnosticRow
+                  label={t('metrics.reranker.openedUntil')}
+                  value={
+                    snapshot.openedUntil > 0 ? (
+                      <span className="kb-num">{formatTime(snapshot.openedUntil)}</span>
+                    ) : (
+                      '—'
+                    )
+                  }
+                />
+                <DiagnosticRow
+                  label={t('metrics.reranker.lastReason')}
+                  value={<span>{rerankerLastReason === undefined ? '—' : rerankerLastReason}</span>}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="kb-engine-section">
+            <h3 className="kb-metrics-section-title">{t('metrics.section.eg2')}</h3>
+            {!metrics.eg2.enabled ? (
+              <div className="kb-engine-rows">
+                <DiagnosticRow
+                  label={t('metrics.eg2.state')}
+                  value={<Badge variant="outline">{t('metrics.eg2.disabled')}</Badge>}
+                />
+              </div>
+            ) : (
+              <div className="kb-engine-rows">
+                <DiagnosticRow
+                  label={t('metrics.eg2.topology')}
+                  value={
+                    <Badge variant="outline">
+                      {t(
+                        metrics.eg2.topology === 'single'
+                          ? 'settings.topology.singleShort'
+                          : 'settings.topology.dualShort'
+                      )}
+                    </Badge>
+                  }
+                />
+                <DiagnosticRow
+                  label={t('metrics.eg2.nodeA')}
+                  value={
+                    <span>
+                      <Badge variant={metrics.eg2.nodeA.online === true ? 'secondary' : 'outline'}>
+                        {t(
+                          metrics.eg2.nodeA.online === true
+                            ? 'settings.eg2.state.online'
+                            : metrics.eg2.nodeA.online === false
+                              ? 'settings.eg2.state.offline'
+                              : 'settings.eg2.state.unknown'
+                        )}
+                      </Badge>{' '}
+                      <span className="kb-num">
+                        {metrics.eg2.nodeA.latencyMs === null
+                          ? '—'
+                          : t('settings.eg2.latencyMs', { value: Math.round(metrics.eg2.nodeA.latencyMs) })}
+                      </span>
+                    </span>
+                  }
+                />
+                <DiagnosticRow
+                  label={t('metrics.eg2.nodeB')}
+                  value={
+                    <span>
+                      <Badge variant={metrics.eg2.nodeB.online === true ? 'secondary' : 'outline'}>
+                        {t(
+                          metrics.eg2.nodeB.online === true
+                            ? 'settings.eg2.state.online'
+                            : metrics.eg2.nodeB.online === false
+                              ? 'settings.eg2.state.offline'
+                              : 'settings.eg2.state.unknown'
+                        )}
+                      </Badge>{' '}
+                      <span className="kb-num">
+                        {metrics.eg2.nodeB.latencyMs === null
+                          ? '—'
+                          : t('settings.eg2.latencyMs', { value: Math.round(metrics.eg2.nodeB.latencyMs) })}
+                      </span>
+                      {metrics.eg2.nodeB.cooldownRemainingMs > 0 && (
+                        <>
+                          {' · '}
+                          <span className="kb-num">
+                            {t('metrics.eg2.cooldownRemaining', {
+                              seconds: Math.ceil(metrics.eg2.nodeB.cooldownRemainingMs / 1000)
+                            })}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  }
+                />
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      <div className="kb-engine-section">
+        <h3 className="kb-metrics-section-title">{t('metrics.section.failedItems')}</h3>
+        {jobsErrorText !== undefined ? (
+          <Alert variant="destructive">
+            <AlertDescription>{t('metrics.failedItems.loadFailed', { message: jobsErrorText })}</AlertDescription>
+          </Alert>
+        ) : loading && jobs.length === 0 ? (
+          <p className="kb-muted">{t('common.loading')}</p>
+        ) : shownFailedRows.length === 0 ? (
+          <p className="kb-muted">{t('metrics.failedItems.empty')}</p>
+        ) : (
+          <>
+            <ul className="kb-metrics-failed-list">
+              {shownFailedRows.map((row) => (
+                <li key={row.key} className="kb-metrics-failed-item">
+                  <div className="kb-metrics-failed-head">
+                    <span className="kb-metrics-failed-title" title={row.title}>
+                      {row.title}
+                    </span>
+                    <span className="kb-metrics-failed-job">{row.jobLabel}</span>
+                  </div>
+                  <p className="kb-metrics-failed-reason">{row.reason}</p>
+                </li>
+              ))}
+            </ul>
+            {hiddenFailedCount > 0 && (
+              <p className="kb-engine-hint">
+                {t('metrics.failedItems.more', { count: formatInt(hiddenFailedCount) })}
+              </p>
+            )}
+          </>
+        )}
+      </div>
     </section>
   )
 }
@@ -499,6 +954,7 @@ export function SettingsPanel({
           {devMode && (
             <>
               <EngineDiagnostics engine={engine} error={error} onRefresh={onRefresh} />
+              <EngineMetricsCard kbs={kbs} />
               <KbVectorStatus
                 engine={engine}
                 kbs={kbs}

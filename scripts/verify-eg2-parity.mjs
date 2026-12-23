@@ -20,7 +20,7 @@ import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 
 const DEFAULT_NODE_A = 'http://127.0.0.1:18089'
-const DEFAULT_NODE_B = 'http://127.0.0.1:18099'
+const DEFAULT_NODE_B = 'http://10.126.126.2:18099'
 const DEFAULT_FIXTURES_DIR = '/opt/eg2-server/fixtures'
 const DEFAULT_LATENCY_RUNS = 5
 const DEFAULT_MAX_P50_MS = 80

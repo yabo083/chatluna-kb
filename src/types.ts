@@ -5,6 +5,7 @@
 
 import type {} from '@cordisjs/plugin-database'
 import type { KbFolderSummary } from './folder-path.ts'
+import type { RerankSnapshot } from './rerank.ts'
 
 export const KB_DOCUMENTS_TABLE = 'kb_documents'
 export const KB_CHUNKS_TABLE = 'kb_chunks'
@@ -195,7 +196,7 @@ export const KB_SETTINGS_DEFAULTS: KbSettings = {
   eg2IngestStrategy: 'vector_first',
   eg2Enabled: false,
   eg2TextUrl: 'http://127.0.0.1:18089',
-  eg2MultimodalUrl: 'http://127.0.0.1:18099',
+  eg2MultimodalUrl: 'http://10.126.126.2:18099',
   eg2ApiKey: '',
   eg2DirectMultimodalIndex: false,
   eg2FallbackTranscribeOnOffline: true,
@@ -322,6 +323,7 @@ export interface KbParseJob {
   ext: string
   bytes: Uint8Array
   ocr?: boolean
+  transferBytes?: boolean | undefined
 }
 
 export interface KbParseErrorBody {
@@ -344,8 +346,14 @@ export type KbVectorEmbedMode = 'native_multimodal' | 'combined_multimodal' | 't
 
 export type KbVectorPayload = {
   docId: string
-  effectiveFrom: string | null
-  effectiveUntil: string | null
+  effectiveFrom?: string
+  effectiveUntil?: string
+  /** Normalized virtual folder path, omitted when empty. */
+  folder?: string
+  /** Document kind, always present; used by native vector filtering. */
+  kind?: KbDocKind
+  /** Document tags, omitted when empty; native vector filtering treats them as AND. */
+  tags?: string[]
   matchSource?: KbMultimodalMatchSource
   embedMode?: KbVectorEmbedMode
   docKind?: KbDocKind
@@ -399,6 +407,30 @@ export interface KbSearchHit {
 
 export type KbSearchDegradeReason = 'embed_unavailable' | 'empty_query' | 'vector_unavailable'
 
+export interface KbSearchTimings {
+  indexLoadMs: number
+  bm25Ms: number
+  embedMs: number
+  vectorMs: number
+  rerankMs: number
+  totalMs: number
+}
+
+export interface KbSearchCandidateCounts {
+  bm25: number
+  vector: number
+  fused: number
+  returned: number
+}
+
+/** Per-search phase timings, candidate pool sizes and rerank degradation diagnostics. */
+export interface KbSearchDiagnostics {
+  timings: KbSearchTimings
+  candidates: KbSearchCandidateCounts
+  rerankDegraded?: boolean
+  rerankReason?: string
+}
+
 export interface KbSearchResult {
   kbId: string
   query: string
@@ -408,6 +440,7 @@ export interface KbSearchResult {
   reason?: KbSearchDegradeReason
   hits: readonly KbSearchHit[]
   multimodal?: KbMultimodalQueryMeta
+  diagnostics?: KbSearchDiagnostics
 }
 
 export interface KbMultiSearchResult extends KbSearchResult {
@@ -646,6 +679,87 @@ export interface KbEngineView {
   }
 }
 
+export interface KbBm25CacheEntryStats {
+  kbId: string
+  docCount: number
+  chunkCount: number
+  termCount: number
+  lastBuildMs: number
+}
+
+export interface KbBm25CacheStats {
+  cachedKbs: number
+  maxCachedKbs: number
+  totalChunks: number
+  maxTotalChunks: number
+  hits: number
+  misses: number
+  evictions: number
+  entries: readonly KbBm25CacheEntryStats[]
+}
+
+/** Live snapshot source for the parser worker pool (`ParserPool` satisfies this structurally). */
+export interface KbParserPoolSource {
+  readonly workers: number
+  readonly active: number
+  readonly pending: number
+}
+
+export interface KbParserPoolQueueStats {
+  workers: number
+  active: number
+  pending: number
+}
+
+export interface KbQueueCounters {
+  activeCount: number
+  pendingCount: number
+}
+
+export interface KbVectorSyncQueueStats extends KbQueueCounters {
+  completedCount: number
+  failedCount: number
+  droppedCount: number
+}
+
+export interface KbQueuesMetricsView {
+  parserPool: KbParserPoolQueueStats
+  vectorSync: KbVectorSyncQueueStats
+  transcribe: KbQueueCounters
+  multimodalDirect: KbQueueCounters
+  enrich: KbQueueCounters
+}
+
+/** Reranker breaker snapshot, or a disabled marker when no reranker is configured. */
+export type KbMetricsRerankerView = RerankSnapshot | { enabled: false }
+
+export interface KbEg2MetricsNodeView {
+  online: boolean | null
+  latencyMs: number | null
+  checkedAt: number | null
+}
+
+export interface KbEg2MetricsNodeBView extends KbEg2MetricsNodeView {
+  cooldownUntil: number | null
+  cooldownRemainingMs: number
+}
+
+/** Zero-latency read of the cached EG2 node health state (never triggers a probe). */
+export interface KbEg2MetricsView {
+  enabled: boolean
+  topology: KbEg2Topology
+  nodeA: KbEg2MetricsNodeView
+  nodeB: KbEg2MetricsNodeBView
+}
+
+/** Read-only diagnostics payload of `GET /api/kb/metrics` (never contains secrets or document content). */
+export interface KbMetricsView {
+  bm25Cache: KbBm25CacheStats
+  queues: KbQueuesMetricsView
+  reranker: KbMetricsRerankerView
+  eg2: KbEg2MetricsView
+}
+
 /** One node result from a candidate EG2 connectivity/dimension smoke test. */
 export interface KbEg2TestNodeView {
   role: 'single' | 'text' | 'multimodal'
@@ -776,11 +890,20 @@ export interface KbIngestAudioDocInput {
   onDuplicate?: 'skip' | 'update'
 }
 
+export interface KbIngestTimings {
+  parseMs: number
+  chunkMs: number
+  dbWriteMs: number
+  bm25Ms: number
+  totalMs: number
+}
+
 export interface KbIngestResult {
   doc: KbDocumentListView
   duplicate: boolean
   indexed: boolean
   updated?: boolean
+  timings?: KbIngestTimings
 }
 
 export interface KbExtractorContext {
@@ -864,7 +987,14 @@ export interface KbJobStarted {
   jobId: string
 }
 
-export type { KbJobKind, KbJobStatus, KbJobProgress, KbJobView } from './job-manager.ts'
+export type {
+  KbJobFailedItem,
+  KbJobKind,
+  KbJobProgress,
+  KbJobStatus,
+  KbJobThroughput,
+  KbJobView
+} from './job-manager.ts'
 
 export interface KbZipBatchEntryView {
   path: string

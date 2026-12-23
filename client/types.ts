@@ -255,15 +255,55 @@ export interface KbSearchHitView {
   needsTranscribe?: boolean
 }
 
+export type KbSearchDegradeReason = 'embed_unavailable' | 'empty_query' | 'vector_unavailable'
+
+export interface KbSearchTimings {
+  indexLoadMs: number
+  bm25Ms: number
+  embedMs: number
+  vectorMs: number
+  rerankMs: number
+  totalMs: number
+}
+
+export interface KbSearchCandidateCounts {
+  bm25: number
+  vector: number
+  fused: number
+  returned: number
+}
+
+/** Per-search phase timings, candidate pool sizes and rerank degradation diagnostics. */
+export interface KbSearchDiagnostics {
+  timings: KbSearchTimings
+  candidates: KbSearchCandidateCounts
+  rerankDegraded?: boolean
+  rerankReason?: string
+}
+
 export interface KbSearchResultView {
   kbId: string
   query: string
   terms: string[]
   mode: 'hybrid' | 'keyword'
   degraded: boolean
-  reason?: 'embed_unavailable' | 'empty_query' | 'vector_unavailable'
+  reason?: KbSearchDegradeReason
   hits: KbSearchHitView[]
   multimodal?: KbMultimodalQueryMeta
+  diagnostics?: KbSearchDiagnostics
+}
+
+export type KbProbeState = 'ready' | 'warming'
+export type KbProbeReason = 'empty_query' | 'low_signal_query'
+
+export interface KbProbeResult {
+  matched: boolean
+  score: number
+  terms: readonly string[]
+  matchedTerms: number
+  hitCount: number
+  state: KbProbeState
+  reason?: KbProbeReason
 }
 
 export interface KbMultimodalSearchRequest {
@@ -364,6 +404,91 @@ export interface KbEngineView {
   }
 }
 
+export interface KbBm25CacheEntryStats {
+  kbId: string
+  docCount: number
+  chunkCount: number
+  termCount: number
+  lastBuildMs: number
+}
+
+export interface KbBm25CacheStats {
+  cachedKbs: number
+  maxCachedKbs: number
+  totalChunks: number
+  maxTotalChunks: number
+  hits: number
+  misses: number
+  evictions: number
+  entries: readonly KbBm25CacheEntryStats[]
+}
+
+export interface KbParserPoolQueueStats {
+  workers: number
+  active: number
+  pending: number
+}
+
+export interface KbQueueCounters {
+  activeCount: number
+  pendingCount: number
+}
+
+export interface KbVectorSyncQueueStats extends KbQueueCounters {
+  completedCount: number
+  failedCount: number
+  droppedCount: number
+}
+
+export interface KbQueuesMetricsView {
+  parserPool: KbParserPoolQueueStats
+  vectorSync: KbVectorSyncQueueStats
+  transcribe: KbQueueCounters
+  multimodalDirect: KbQueueCounters
+  enrich: KbQueueCounters
+}
+
+/** Reranker circuit breaker snapshot mirrored from the backend. */
+export interface KbRerankSnapshotView {
+  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN'
+  failures: number
+  backoffLevel: number
+  inFlight: number
+  probeInFlight: boolean
+  openedUntil: number
+  lastReason: string
+}
+
+/** Reranker breaker snapshot, or a disabled marker when no reranker is configured. */
+export type KbMetricsRerankerView = KbRerankSnapshotView | { enabled: false }
+
+export interface KbEg2MetricsNodeView {
+  online: boolean | null
+  latencyMs: number | null
+  checkedAt: number | null
+}
+
+export interface KbEg2MetricsNodeBView extends KbEg2MetricsNodeView {
+  cooldownUntil: number | null
+  cooldownRemainingMs: number
+}
+
+/** Zero-latency read of the cached EG2 node health state. */
+export interface KbEg2MetricsView {
+  enabled: boolean
+  topology: KbEg2Topology
+  nodeA: KbEg2MetricsNodeView
+  nodeB: KbEg2MetricsNodeBView
+}
+
+/** Read-only diagnostics payload of `GET /api/kb/metrics`. */
+export interface KbMetricsView {
+  bm25Cache: KbBm25CacheStats
+  queues: KbQueuesMetricsView
+  reranker: KbMetricsRerankerView
+  eg2: KbEg2MetricsView
+}
+
 export interface KbSettings {
   vectorAutoEnabled: boolean
   vectorDocsThreshold: number
@@ -394,11 +519,20 @@ export interface KbSettingsView {
   defaults: KbSettings
 }
 
+export interface KbIngestTimings {
+  parseMs: number
+  chunkMs: number
+  dbWriteMs: number
+  bm25Ms: number
+  totalMs: number
+}
+
 export interface KbIngestResultView {
   doc: KbDocumentListView
   duplicate: boolean
   indexed: boolean
   updated?: boolean
+  timings?: KbIngestTimings
 }
 
 export interface KbDocumentDeleteResultView {
@@ -423,6 +557,18 @@ export interface KbJobProgress {
   message: string | null
 }
 
+export interface KbJobThroughput {
+  itemsPerSec?: number
+  chunksPerSec?: number
+}
+
+/** One document failure carried by job progress and kept bounded in the job view. */
+export interface KbJobFailedItem {
+  docId: string
+  title?: string
+  reason: string
+}
+
 export interface KbJobView {
   id: string
   kind: KbJobKind
@@ -436,6 +582,9 @@ export interface KbJobView {
   startedAt: number | null
   finishedAt: number | null
   canCancel: boolean
+  throughput?: KbJobThroughput
+  etaMs?: number
+  failedItems?: readonly KbJobFailedItem[]
 }
 
 export interface KbJobStartedView {

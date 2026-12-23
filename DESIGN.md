@@ -1,7 +1,7 @@
 # chatluna-kb-v3 — Architecture & Faithful UI Migration Spec (M3)
 
 > **Role**: WHAT（纯 v2 基建私人知识库；零打扰、窄召回、彩票式增益；彻底消灭 Go sidecar / Docker / iframe 套壳）。
-> **Verified M0 Baseline**: On the reference dataset (`8,732 × 768` unit vectors, `@chatluna/vector-luna` v1.0): `exact: true` achieves **p50 = 2.36ms, p95 = 2.63ms, max = 5.27ms, Recall = 1.000** (vs `exact: false` max spike `165.93ms`). **Lock `exact: true` as default.**
+> **Verified M0 Baseline**: On live `bren9np` (`8,732 × 768` unit vectors, `@chatluna/vector-luna` v1.0): `exact: true` achieves **p50 = 2.36ms, p95 = 2.63ms, max = 5.27ms, Recall = 1.000** (vs `exact: false` max spike `165.93ms`). **Lock `exact: true` as default.**
 > **Live `weknora.db` Verified Counts** (2026-12-21): `knowledge_bases: 8`, `knowledges: 1,006`, `chunks: 11,252`, `lite_embeddings: 8,732`, `chunk_images: 17`, `resources: 1,033`.
 
 ## 1. Backend Contract (Unified 2 Tables)

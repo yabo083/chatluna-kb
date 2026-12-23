@@ -462,6 +462,14 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
   )
 
   ctx.server.get(
+    '/api/kb/metrics',
+    routeHandler(ctx, async (_req, res, identity) => {
+      await requireAdmin(identity)
+      ok(res, service.getMetrics())
+    })
+  )
+
+  ctx.server.get(
     '/api/kb/settings',
     routeHandler(ctx, async (_req, res, identity) => {
       await requireAdmin(identity)

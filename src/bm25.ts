@@ -203,6 +203,11 @@ export class Bm25Index {
     return this.slotById.size
   }
 
+  /** Number of distinct terms currently indexed (posting list keys). */
+  get termCount(): number {
+    return this.postings.size
+  }
+
   clear(): void {
     this.slotById.clear()
     this.slotIds.length = 0

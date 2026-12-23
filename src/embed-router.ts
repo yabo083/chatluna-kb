@@ -26,7 +26,7 @@ import { isRecord, readField } from './unknown.ts'
 export const EG2_API_KEY_MASK = '********'
 
 export const EG2_DEFAULT_TEXT_URL = 'http://127.0.0.1:18089'
-export const EG2_DEFAULT_MULTIMODAL_URL = 'http://127.0.0.1:18099'
+export const EG2_DEFAULT_MULTIMODAL_URL = 'http://10.126.126.2:18099'
 export const EG2_DEFAULT_TEXT_MODEL = 'eg2-text'
 export const EG2_DEFAULT_DIMENSIONS = 768
 export const EG2_SUPPORTED_DIMENSIONS: readonly number[] = [128, 256, 512, 768]
@@ -36,12 +36,18 @@ export const EG2_DEFAULT_HEALTH_CACHE_MS = 15_000
 export const EG2_DEFAULT_COOLDOWN_MS = 30_000
 export const EG2_DEFAULT_PROBE_INTERVAL_MS = 60_000
 export const EG2_DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+export const EG2_MAX_REQUEST_TIMEOUT_MS = 60_000
+export const EG2_LARGE_BATCH_THRESHOLD = 32
+export const EG2_RETRY_LIMIT = 2
+export const EG2_RETRY_BASE_DELAY_MS = 250
+export const EG2_RETRY_BACKOFF_MULTIPLIER = 3
 export const EG2_MAX_TEXT_CHARS = 100_000
 export const EG2_MAX_TITLE_CHARS = 10_000
 export const EG2_MAX_BATCH_INPUTS = 512
 export const EG2_MAX_MEDIA_BYTES = 64 * 1024 * 1024
 const MAX_MIME_CHARS = 127
 const MAX_REQUEST_TIMEOUT_MS = 120_000
+const RETRYABLE_HTTP_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504])
 const MAX_HEALTH_CACHE_MS = 600_000
 const MAX_COOLDOWN_MS = 600_000
 const MAX_PROBE_INTERVAL_MS = 3_600_000
@@ -117,6 +123,17 @@ export interface Eg2EmbedDocument {
 /** Literal query prompt template; already-prefixed text is kept idempotent. */
 export function formatEg2QueryText(text: string): string {
   return text.startsWith(QUERY_TEXT_PREFIX) ? text : `${QUERY_TEXT_PREFIX}${text}`
+}
+
+/**
+ * Request timeout for a batch: fixed base up to 32 inputs, widened by batch
+ * size afterwards and capped at EG2_MAX_REQUEST_TIMEOUT_MS.
+ */
+export function eg2RequestTimeoutMs(baseTimeoutMs: number, inputCount: number): number {
+  const base = Math.max(1, Math.trunc(baseTimeoutMs))
+  if (inputCount <= EG2_LARGE_BATCH_THRESHOLD) return base
+  const extraSlots = Math.ceil((inputCount - EG2_LARGE_BATCH_THRESHOLD) / 32)
+  return Math.max(base, Math.min(EG2_MAX_REQUEST_TIMEOUT_MS, base + extraSlots * base))
 }
 
 /** Literal document prompt template; empty/blank titles become `none`. */
@@ -365,6 +382,7 @@ export class Eg2EmbedRouter {
   private probeTimer: NodeJS.Timeout | undefined
   private readonly activeControllers = new Set<AbortController>()
   private readonly recoveryListeners = new Set<() => void | Promise<void>>()
+  private readonly retryTimers = new Map<NodeJS.Timeout, () => void>()
   private disposed = false
 
   constructor(options: Eg2EmbedRouterOptions = {}) {
@@ -621,6 +639,11 @@ export class Eg2EmbedRouter {
     this.probeBInFlight = undefined
     for (const controller of [...this.activeControllers]) controller.abort()
     this.activeControllers.clear()
+    for (const [timer, done] of [...this.retryTimers]) {
+      clearTimeout(timer)
+      done()
+    }
+    this.retryTimers.clear()
   }
 
   async embed(inputs: readonly KbEmbedInput[], options: Eg2EmbedCallOptions = {}): Promise<number[][]> {
@@ -1045,7 +1068,8 @@ export class Eg2EmbedRouter {
     } else if (
       outcome.failure.kind === 'network' ||
       outcome.failure.kind === 'timeout' ||
-      outcome.failure.kind === 'http'
+      (outcome.failure.kind === 'http' &&
+        (outcome.failure.status === 429 || outcome.failure.status >= 500))
     ) {
       this.markNodeBUnavailable(token)
     }
@@ -1078,7 +1102,57 @@ export class Eg2EmbedRouter {
       : formatEg2DocumentText(text, item.title)
   }
 
+  private async waitRetryDelay(ms: number): Promise<void> {
+    if (this.disposed) return
+    const { promise, resolve } = Promise.withResolvers<void>()
+    let timer: NodeJS.Timeout | undefined
+    const done = (): void => {
+      if (timer !== undefined) this.retryTimers.delete(timer)
+      resolve()
+    }
+    timer = setTimeout(done, ms)
+    timer.unref()
+    this.retryTimers.set(timer, done)
+    await promise
+  }
+
+  private isRetryableFailure(failure: NodeRequestFailure): boolean {
+    if (failure.kind === 'network' || failure.kind === 'timeout') return true
+    if (failure.kind === 'http') return RETRYABLE_HTTP_STATUSES.has(failure.status)
+    return false
+  }
+
+  /**
+   * Retry transient failures with jittered exponential backoff before callers
+   * flip Node B into a 30s cooldown. Large batches get a widened timeout.
+   */
   private async requestEmbeddings(
+    target: 'a' | 'b',
+    inputs: readonly unknown[],
+    dimensions: number
+  ): Promise<NodeRequestResult> {
+    const startGeneration = target === 'a' ? this.generationA : this.generationB
+    let lastFailure: NodeRequestFailure = { kind: 'network' }
+    for (let attempt = 0; attempt <= EG2_RETRY_LIMIT; attempt += 1) {
+      if (this.disposed) return { ok: false, failure: lastFailure }
+      const outcome = await this.requestEmbeddingsOnce(target, inputs, dimensions)
+      if (outcome.ok) return outcome
+      lastFailure = outcome.failure
+      if (!this.isRetryableFailure(lastFailure) || attempt >= EG2_RETRY_LIMIT) return outcome
+      if (this.disposed) return outcome
+      const currentGeneration = target === 'a' ? this.generationA : this.generationB
+      if (currentGeneration !== startGeneration) return outcome
+      const baseDelay = EG2_RETRY_BASE_DELAY_MS * Math.pow(EG2_RETRY_BACKOFF_MULTIPLIER, attempt)
+      const jitter = 0.8 + Math.random() * 0.4
+      await this.waitRetryDelay(Math.round(baseDelay * jitter))
+      if (this.disposed) return outcome
+      const afterDelayGeneration = target === 'a' ? this.generationA : this.generationB
+      if (afterDelayGeneration !== startGeneration) return outcome
+    }
+    return { ok: false, failure: lastFailure }
+  }
+
+  private async requestEmbeddingsOnce(
     target: 'a' | 'b',
     inputs: readonly unknown[],
     dimensions: number
@@ -1099,10 +1173,11 @@ export class Eg2EmbedRouter {
     const controller = new AbortController()
     this.activeControllers.add(controller)
     let timedOut = false
+    const timeoutMs = eg2RequestTimeoutMs(this.options.requestTimeoutMs, inputs.length)
     const timer = setTimeout(() => {
       timedOut = true
       controller.abort()
-    }, this.options.requestTimeoutMs)
+    }, timeoutMs)
     timer.unref()
     try {
       const response = await this.fetchImpl(url, {
