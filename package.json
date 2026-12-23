@@ -1,7 +1,7 @@
 {
   "name": "chatluna-plugin-kb",
-  "version": "3.0.0-alpha.3",
-  "description": "ChatLuna v2 纯 v2 私人知识库插件：两表存储、Worker 解析、懒索引、混合召回与多模态检索",
+  "version": "3.0.0-alpha.4",
+  "description": "ChatLuna v2 原生私人知识库插件（v3）：多格式 Worker 解析、混合 BM25 + 向量召回、EG2 多模态检索与完整 WebUI 工作台",
   "type": "module",
   "license": "AGPL-3.0-only",
   "main": "./lib/index.js",
@@ -21,6 +21,7 @@
     "client",
     "scripts",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
@@ -83,5 +84,71 @@
     "bm25",
     "multimodal",
     "embedding"
-  ]
+  ],
+  "chatluna": {
+    "category": "tool",
+    "description": {
+      "zh": "纯 ChatLuna v2 私人知识库：零外部依赖、多格式解析、混合 BM25 + 向量召回、EG2 多模态与内置 WebUI 工作台",
+      "en": "Pure ChatLuna v2 private knowledge base with zero external backend, multi-format parsing, hybrid BM25 + vector retrieval, EG2 multimodal search, and built-in WebUI"
+    },
+    "service": {
+      "required": [
+        "database",
+        "vector",
+        "chatluna"
+      ],
+      "optional": [
+        "calendar"
+      ],
+      "implements": [
+        "kb_service"
+      ]
+    },
+    "changelog": {
+      "3.0.0-alpha.4": {
+        "date": "2026-12-24",
+        "summary": {
+          "zh": "文档体系与插件市场元数据完善",
+          "en": "Standardized documentation & marketplace metadata"
+        },
+        "body": {
+          "zh": "- 新增标准 `CHANGELOG.md`（Keep a Changelog 1.1.0）并全面重写 `README.md`，覆盖核心能力、支持格式、Bot 工具、EG2 多模态与安装指南。\n- 补齐 `package.json` 的 `chatluna` 插件市场清单（分类、中英双语简介、组件依赖与双语结构化更新日志）。\n- 升级 OIDC 发版工作流，推送标签时自动同步创建 GitHub Release。",
+          "en": "- Added Keep a Changelog 1.1.0 `CHANGELOG.md` and rewritten `README.md` covering v3 features, formats, tools, EG2 multimodal setup, and installation.\n- Added ChatLuna v2 marketplace manifest (`category`, bilingual `description`, `service` dependencies, and structured bilingual `changelog`).\n- Updated OIDC publish workflow to automatically create GitHub Releases on tag push."
+        }
+      },
+      "3.0.0-alpha.3": {
+        "date": "2026-12-24",
+        "summary": {
+          "zh": "多文件入库提速 34×、向量化合批加速与可观测性面板",
+          "en": "34x faster multi-file ingest, pipelined vector batching & observability UI"
+        },
+        "body": {
+          "zh": "- **批量入库提速**：消除每文件全库 BM25 重建，热态单文件入库提升 34×；解析与写盘解耦，支持 3 路并发上传与 ZIP 导入，修复并发删除误删 blob 竞态。\n- **长文档与显卡加速**：大文档自动分批向量化（修复 >512 块崩溃与 15s 超时），整库重建跨文档合批 + 流水线并发，补瞬态重试与回填背压防丢单。\n- **跨库检索与筛选**：修复多库搜索 LRU 抖动，接入框架原生向量过滤并兼容存量旧向量。\n- **可观测性与调试**：新增管理员只读 `/api/kb/metrics` 与前端「检索调试」面板、列表直接展示失败原因与一键重试、实时队列与熔断状态卡片。",
+          "en": "- **Multi-file ingest speedup**: Eliminated per-file full-KB BM25 rebuilds (34x faster on 600-doc KBs), added 3-lane concurrent uploads/ZIP imports, and fixed concurrent blob unlink race via in-flight refcount pinning.\n- **Vector throughput & reliability**: Fixed >512-chunk crash and Node A timeouts via bounded batch splitting, added cross-doc pipelined rebuilds, transient retries, and backfill backpressure.\n- **Cross-KB cache & native vector filter**: Fixed LRU thrashing (`10 >= 8`) with 120k chunk budget and wired native `ctx.vector.search` filtering compatible with legacy vectors.\n- **Observability & Debug UI**: Added `/api/kb/metrics`, Retrieval Debug panel (`probe` + score/latency breakdown), inline failure reason + retry, and live Runtime Metrics cards."
+        }
+      },
+      "3.0.0-alpha.2": {
+        "date": "2026-12-23",
+        "summary": {
+          "zh": "内置 WebUI 构建产物、Obsidian 原生兼容与多模态优化",
+          "en": "Built-in WebUI bundle, Obsidian native compat & multimodal polish"
+        },
+        "body": {
+          "zh": "- 随包构建并发布完整 WebUI 产物（`dist/` + `.vite/manifest.json`），安装即用。\n- 新增 Obsidian 原生语法渲染/检索兼容（`![[...]]` / Callouts / Frontmatter / 高亮）与导出接口。\n- 优化图片尺寸自动提取、`kb_read` 图注回显与高频词 `probe` 回退探测。",
+          "en": "- Shipped prebuilt WebUI bundle (`dist/` + `.vite/manifest.json`) in npm package.\n- Added native Obsidian syntax compatibility (`![[...]]`, Callouts, Frontmatter, highlights) and export API.\n- Improved image dimension extraction, readable inline image markers, and high-DF `probe` fallback."
+        }
+      },
+      "3.0.0-alpha.0": {
+        "date": "2026-12-23",
+        "summary": {
+          "zh": "纯 ChatLuna v2 原生重构（彻底移除 Go sidecar / WeKnora）",
+          "en": "Pure ChatLuna v2 native rewrite (no Go sidecar / Docker)"
+        },
+        "body": {
+          "zh": "- 彻底移除 Go sidecar / WeKnora Lite / Docker 依赖，基于 `ctx.database` + `ctx.vector` 原生运行。\n- 支持数十种办公/PDF(WASM)/代码/图片/音频格式、混合检索、ACL 权限分流与 EG2 全模态双节点路由。",
+          "en": "- Removed Go sidecar / WeKnora Lite / Docker dependencies in favor of native `ctx.database` + `ctx.vector`.\n- Added multi-format worker parsing (Office, Rust/WASM PDF, code, image, audio), hybrid retrieval, ACL routing, and EG2 multimodal support."
+        }
+      }
+    }
+  }
 }

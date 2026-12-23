@@ -7,7 +7,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 jobs:
@@ -22,10 +22,47 @@ jobs:
       - run: npm install --legacy-peer-deps --no-audit --no-fund
       - run: npm run build
       - run: npm test
-      - run: |
+      - name: Publish to npm via OIDC
+        run: |
           set -euo pipefail
           npm install -g npm@latest
           VERSION="$(node -p "require('./package.json').version")"
           TAG="latest"
           if [[ "$VERSION" == *-* ]]; then TAG="next"; fi
           npm publish --provenance --access public --tag "$TAG"
+      - name: Create GitHub Release from CHANGELOG.md
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG_NAME="${GITHUB_REF_NAME}"
+          VERSION="${TAG_NAME#v}"
+          NOTES_FILE="$(mktemp)"
+          node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            const md = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+            const lines = md.split("\n");
+            const headingRe = /^##\s+\[?v?([^\s\]()]+)\]?/;
+            let collecting = false;
+            const out = [];
+            for (const line of lines) {
+              const m = headingRe.exec(line);
+              if (m) {
+                if (collecting) break;
+                if (m[1] === ver) { collecting = true; continue; }
+              } else if (collecting) {
+                out.push(line);
+              }
+            }
+            const body = out.join("\n").trim() || `Release ${ver}`;
+            fs.writeFileSync(process.argv[2], body + "\n");
+          ' "$VERSION" "$NOTES_FILE"
+          PRERELEASE_FLAG=""
+          if [[ "$VERSION" == *-* ]]; then PRERELEASE_FLAG="--prerelease"; fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release edit "$TAG_NAME" --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+          else
+            gh release create "$TAG_NAME" --title "$TAG_NAME" --notes-file "$NOTES_FILE" $PRERELEASE_FLAG
+          fi
