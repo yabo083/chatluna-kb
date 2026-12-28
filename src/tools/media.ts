@@ -4,6 +4,13 @@ import type { Context } from 'cordis'
 import type { KbService } from '../service.ts'
 import { denied, InvalidArgumentError } from '../infra/policy/acl.ts'
 import { detectMagic, extensionOf, fetchSafeRemoteUrl, fileTypeOfExtension, MAX_UPLOAD_BYTES, SecurityError, type MagicKind } from '../infra/security.ts'
+import {
+  getHostAgents,
+  getHostAi,
+  getHostModelSelection,
+  getHostStorage,
+  type HostContextLike
+} from '../infra/host-services.ts'
 import { readAudioMeta, readVisionMeta } from '../infra/multimodal.ts'
 import { replaceImageTokens } from '../infra/obsidian.ts'
 import type {
@@ -159,16 +166,6 @@ const MAX_ATTACH_MEDIA = 3
 const MAX_ENRICH_HITS = 20
 const MAX_ASSET_SCAN = 20
 
-function storageServiceOf(ctx: Context): Record<string, unknown> | undefined {
-  let raw: unknown
-  try {
-    raw = ctx.get('chatluna_storage')
-  } catch {
-    return undefined
-  }
-  return isRecord(raw) ? raw : undefined
-}
-
 export function isStorageRef(value: unknown): boolean {
   return typeof value === 'string' && /^storage:\/\//iu.test(value.trim())
 }
@@ -226,17 +223,14 @@ export async function readStorageRef(
   maxBytes: number
 ): Promise<{ bytes: Uint8Array; fileName: string; mime: string }> {
   const id = storageIdOf(ref)
-  const storage = storageServiceOf(ctx)
-  if (storage === undefined) {
-    throw new InvalidArgumentError('storage:// attachments are unavailable; pass a filePath, base64 or URL instead')
-  }
-  const getTempFile = readField(storage, 'getTempFile')
-  if (typeof getTempFile !== 'function') {
+  const storage = getHostStorage(ctx)
+  const getTempFile = storage?.getTempFile
+  if (storage === undefined || typeof getTempFile !== 'function') {
     throw new InvalidArgumentError('storage:// attachments are unavailable; pass a filePath, base64 or URL instead')
   }
   let temp: unknown
   try {
-    temp = await Reflect.apply(getTempFile, storage, [id])
+    temp = await getTempFile.call(storage, id)
   } catch {
     throw new InvalidArgumentError(`storage://${id} is missing or expired`)
   }
@@ -269,17 +263,18 @@ async function createTempMediaRef(
   mime: string
 ): Promise<string | undefined> {
   if (bytes.byteLength === 0) return undefined
-  const storage = storageServiceOf(ctx)
+  const storage = getHostStorage(ctx)
   if (storage === undefined) return undefined
-  const createTempFile = readField(storage, 'createTempFile')
+  const createTempFile = storage.createTempFile
   if (typeof createTempFile !== 'function') return undefined
   const name = sanitizeBaseName(fileName) || 'media'
   try {
-    const created: unknown = await Reflect.apply(createTempFile, storage, [
+    const created: unknown = await createTempFile.call(
+      storage,
       Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
       name,
       { expireHours: 1, ...(mime === '' ? {} : { mimeType: mime }) }
-    ])
+    )
     if (!isRecord(created)) return undefined
     const id = stringField(created, 'id')
     return id === '' ? undefined : `storage://${id}`
@@ -545,6 +540,18 @@ export async function fetchZipUrl(raw: string): Promise<{ bytes: Uint8Array; fil
 
 export const KB_IMG_TOKEN_MARKER = '[[kb-img:'
 const READ_MARKER_DESCRIPTION_LIMIT = 80
+const MAX_MEDIA_ALT_CHARS = 240
+
+function mediaAltText(...candidates: readonly string[]): string | undefined {
+  for (const candidate of candidates) {
+    const text = candidate.replace(/\s+/gu, ' ').trim()
+    if (text === '') continue
+    return text.length <= MAX_MEDIA_ALT_CHARS
+      ? text
+      : `${text.slice(0, MAX_MEDIA_ALT_CHARS - 1)}…`
+  }
+  return undefined
+}
 
 function normalizeMarkerText(text: string): string {
   return text.replace(/\s+/gu, ' ').trim()
@@ -619,6 +626,7 @@ export interface ChatFileBlock {
   mediaType: string
   filename?: string
   fileSize?: number
+  alt?: string
   data: { type: 'reference'; reference: string }
 }
 
@@ -630,6 +638,7 @@ export interface MediaTempRef {
   mediaType: string
   fileSize: number
   kind: KbDocKind
+  alt?: string
 }
 
 interface EnrichmentDoc {
@@ -640,6 +649,7 @@ interface EnrichmentDoc {
   fileName: string
   mime: string
   parentDocId: string | null
+  alt?: string
 }
 
 function magicMimeOf(bytes: Uint8Array): string | undefined {
@@ -663,25 +673,16 @@ function uniqueStrings(values: readonly string[]): string[] {
   return out
 }
 
-async function safeContextValue(ctx: Context, name: string): Promise<unknown> {
-  try {
-    return ctx.get(name)
-  } catch {
-    return undefined
-  }
-}
-
-async function resolveCallAgent(ctx: Context, call: unknown): Promise<unknown> {
+async function resolveCallAgent(ctx: HostContextLike, call: unknown): Promise<unknown> {
   const direct = readField(call, 'agent')
   if (isRecord(direct)) return direct
   const agentId = stringField(call, 'agentId')
   if (agentId === '') return undefined
-  const agents = await safeContextValue(ctx, 'agents')
-  if (!isRecord(agents)) return undefined
-  const getAgent = readField(agents, 'get')
-  if (typeof getAgent !== 'function') return undefined
+  const agents = getHostAgents(ctx)
+  const getAgent = agents?.get
+  if (agents === undefined || typeof getAgent !== 'function') return undefined
   try {
-    const found: unknown = await Reflect.apply(getAgent, agents, [agentId])
+    const found: unknown = await getAgent.call(agents, agentId)
     return isRecord(found) ? found : undefined
   } catch {
     return undefined
@@ -689,23 +690,21 @@ async function resolveCallAgent(ctx: Context, call: unknown): Promise<unknown> {
 }
 
 async function resolveModelConfig(
-  ctx: Context,
+  ctx: HostContextLike,
   agent: Record<string, unknown>
 ): Promise<{ provider: string; model: string } | undefined> {
-  const selection = await safeContextValue(ctx, 'model_selection')
-  if (isRecord(selection)) {
-    const getModel = readField(selection, 'get')
-    if (typeof getModel === 'function') {
-      try {
-        const selected: unknown = await Reflect.apply(getModel, selection, [agent])
-        if (isRecord(selected)) {
-          const provider = stringField(selected, 'provider')
-          const model = stringField(selected, 'model')
-          if (provider !== '' && model !== '') return { provider, model }
-        }
-      } catch {
-        // fall through to agent.options.config
+  const selection = getHostModelSelection(ctx)
+  const getModel = selection?.get
+  if (selection !== undefined && typeof getModel === 'function') {
+    try {
+      const selected: unknown = await getModel.call(selection, agent)
+      if (isRecord(selected)) {
+        const provider = stringField(selected, 'provider')
+        const model = stringField(selected, 'model')
+        if (provider !== '' && model !== '') return { provider, model }
       }
+    } catch {
+      // fall through to agent.options.config
     }
   }
   const config = readField(readField(agent, 'options'), 'config')
@@ -715,17 +714,16 @@ async function resolveModelConfig(
   return provider !== '' && model !== '' ? { provider, model } : undefined
 }
 
-export async function modelAccepts(ctx: Context, call: unknown, kind: 'image' | 'audio'): Promise<boolean> {
+export async function modelAccepts(ctx: HostContextLike, call: unknown, kind: 'image' | 'audio'): Promise<boolean> {
   try {
     const agent = await resolveCallAgent(ctx, call)
     if (!isRecord(agent)) return true
     const config = await resolveModelConfig(ctx, agent)
     if (config === undefined) return true
-    const ai = await safeContextValue(ctx, 'ai')
-    if (!isRecord(ai)) return true
-    const caps = readField(ai, 'caps')
-    if (typeof caps !== 'function') return true
-    const result: unknown = await Reflect.apply(caps, ai, [`${config.provider}:${config.model}`])
+    const ai = getHostAi(ctx)
+    const caps = ai?.caps
+    if (ai === undefined || typeof caps !== 'function') return true
+    const result: unknown = await caps.call(ai, `${config.provider}:${config.model}`)
     if (!isRecord(result)) return true
     return readField(result, kind) !== false
   } catch {
@@ -742,6 +740,13 @@ function enrichmentDocOf(raw: unknown): EnrichmentDoc | undefined {
     return undefined
   }
   const parentRaw = readField(raw, 'parent_doc_id')
+  const meta = parseMetaJson(stringField(raw, 'meta_json'))
+  const alt = kind === 'image'
+    ? mediaAltText(
+        typeof meta['caption'] === 'string' ? meta['caption'] : '',
+        readVisionMeta(meta)?.description ?? ''
+      )
+    : undefined
   return {
     id,
     kbId,
@@ -749,7 +754,8 @@ function enrichmentDocOf(raw: unknown): EnrichmentDoc | undefined {
     storageId: stringField(raw, 'storage_id'),
     fileName: stringField(raw, 'file_name'),
     mime: stringField(raw, 'mime'),
-    parentDocId: typeof parentRaw === 'string' && parentRaw !== '' ? parentRaw : null
+    parentDocId: typeof parentRaw === 'string' && parentRaw !== '' ? parentRaw : null,
+    ...(alt === undefined ? {} : { alt })
   }
 }
 
@@ -789,7 +795,8 @@ async function resolveMediaTemp(
   storageId: string,
   fileName: string,
   mimeHint: string,
-  kind: KbDocKind
+  kind: KbDocKind,
+  alt?: string
 ): Promise<MediaTempRef | undefined> {
   const cached = cache.get(cacheKey)
   if (cached !== undefined) return cached
@@ -800,7 +807,14 @@ async function resolveMediaTemp(
     const filename = sanitizeBaseName(fileName) || defaultMediaFileName(kind, mediaType)
     const mediaRef = await createTempMediaRef(ctx, bytes, filename, mediaType)
     if (mediaRef === undefined) return undefined
-    return { mediaRef, filename, mediaType, fileSize: bytes.byteLength, kind }
+    return {
+      mediaRef,
+      filename,
+      mediaType,
+      fileSize: bytes.byteLength,
+      kind,
+      ...(alt === undefined ? {} : { alt })
+    }
   })()
   cache.set(cacheKey, task)
   return task
@@ -817,7 +831,7 @@ export async function enrichSearchHits(
     if (ref === undefined || !ref.mediaType.toLowerCase().startsWith('image/')) return
     bucket.push(ref)
   }
-  if (storageServiceOf(ctx) === undefined) return standaloneRefs
+  if (getHostStorage(ctx) === undefined) return standaloneRefs
   const cache = new Map<string, Promise<MediaTempRef | undefined>>()
   for (const hit of hits.slice(0, MAX_ENRICH_HITS)) {
     try {
@@ -838,7 +852,8 @@ export async function enrichSearchHits(
             doc.storageId,
             doc.fileName,
             doc.mime,
-            doc.kind
+            doc.kind,
+            doc.kind === 'image' ? doc.alt : undefined
           )
           if (temp !== undefined) {
             hit.mediaRef = temp.mediaRef
@@ -875,7 +890,8 @@ export async function enrichSearchHits(
             asset.storageId,
             asset.fileName,
             asset.mime,
-            'image'
+            'image',
+            asset.alt
           )
           if (temp === undefined) continue
           if (!refs.includes(temp.mediaRef)) refs.push(temp.mediaRef)
@@ -912,6 +928,7 @@ export function attachMediaContent(base: object, imageRefs: readonly MediaTempRe
     mediaType: ref.mediaType,
     filename: ref.filename,
     fileSize: ref.fileSize,
+    ...(ref.alt === undefined ? {} : { alt: ref.alt }),
     data: { type: 'reference', reference: ref.mediaRef }
   }))
   return [{ type: 'text', text: JSON.stringify(base) }, ...fileBlocks]
@@ -943,11 +960,14 @@ function readChatBlock(raw: unknown): ChatBlock | undefined {
     if (typeof fileSizeRaw !== 'number' || !Number.isFinite(fileSizeRaw) || fileSizeRaw < 0) return undefined
     fileSize = fileSizeRaw
   }
+  const altRaw = readField(raw, 'alt')
+  const alt = typeof altRaw === 'string' && altRaw.trim() !== '' ? altRaw : undefined
   return {
     type: 'file',
     mediaType,
     ...(filename === '' ? {} : { filename }),
     ...(fileSize === undefined ? {} : { fileSize }),
+    ...(alt === undefined ? {} : { alt }),
     data: { type: 'reference', reference }
   }
 }
@@ -1065,7 +1085,7 @@ export async function buildMediaView(
   }
   const mime = doc.mime.trim() || (mediaKind === 'image' ? 'image/*' : 'audio/*')
   let bytes: Uint8Array | undefined
-  if (doc.storage_id !== '' && storageServiceOf(ctx) !== undefined) {
+  if (doc.storage_id !== '' && getHostStorage(ctx) !== undefined) {
     bytes = await readStoreBlob(service, doc.storage_id)
   }
   const resolvedMime = doc.mime.trim() || (bytes === undefined ? mime : magicMimeOf(bytes) ?? mime)
@@ -1089,6 +1109,7 @@ export async function buildMediaView(
     mediaRef,
     needsTranscribe
   })
+  const alt = mediaKind === 'image' ? mediaAltText(caption, description) : undefined
   const content: ChatBlock[] = [{ type: 'text', text: summaryText }]
   if (modelSupportsMedia && mediaAvailable && mediaRef !== undefined && bytes !== undefined) {
     content.push({
@@ -1096,6 +1117,7 @@ export async function buildMediaView(
       mediaType: resolvedMime,
       filename: fileName,
       fileSize: bytes.byteLength,
+      ...(alt === undefined ? {} : { alt }),
       data: { type: 'reference', reference: mediaRef }
     })
   }

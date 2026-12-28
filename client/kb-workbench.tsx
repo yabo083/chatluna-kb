@@ -1,5 +1,6 @@
 import * as React from 'react'
 import {
+  Badge,
   Button,
   Dialog,
   DialogContent,
@@ -27,7 +28,6 @@ import {
   IconArrowLeft,
   IconDatabase,
   IconLoader2,
-  IconPhoto,
   IconRefresh,
   IconRobot,
   IconSettings,
@@ -58,7 +58,6 @@ import { formatCompactInt, formatInt } from './format.ts'
 import { friendlyErrorMessage, friendlyTextOr } from './friendly-error.ts'
 import { isActiveJobEntry, isTerminalJobStatus, useKbJobTracker } from './kb-job.ts'
 import { KbJobProgressPanel } from './kb-job-progress.tsx'
-import { MultimodalSearch } from './multimodal-search.tsx'
 import { SearchPanel } from './search-panel.tsx'
 import type {
   KbDocStatus,
@@ -221,7 +220,6 @@ export function KbWorkbench({
   const [docsError, setDocsError] = React.useState<string>()
   const [confirm, setConfirm] = React.useState<ConfirmAction>()
   const [propertiesOpen, setPropertiesOpen] = React.useState(false)
-  const [multimodalOpen, setMultimodalOpen] = React.useState(false)
   const [wbTab, setWbTab] = React.useState<WorkbenchTab>('documents')
   const [reparsingIds, setReparsingIds] = React.useState<ReadonlySet<string>>(() => new Set())
   const reparsingRef = React.useRef<Set<string>>(new Set())
@@ -236,7 +234,6 @@ export function KbWorkbench({
   }, [onPageChange])
 
   React.useEffect(() => {
-    setMultimodalOpen(false)
     setWbTab('documents')
   }, [kbId])
 
@@ -358,7 +355,6 @@ export function KbWorkbench({
 
   const changeWorkbenchTab = (next: WorkbenchTab) => {
     setWbTab(next)
-    if (next === 'diagnostics') setMultimodalOpen(false)
   }
 
   const handleTranscribePending = () => {
@@ -513,15 +509,17 @@ export function KbWorkbench({
                   {folderFilter === '' ? (
                     kbName
                   ) : (
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="sm"
                       className="kb-workbench-title-btn"
                       title={t('folders.all')}
                       aria-label={t('folders.all')}
                       onClick={() => onFolderFilterChange('')}
                     >
-                      {kbName}
-                    </button>
+                      <span className="kb-workbench-title-text">{kbName}</span>
+                    </Button>
                   )}
                 </h1>
                 {folderFilter !== '' && (
@@ -572,21 +570,26 @@ export function KbWorkbench({
                                 </span>
                                 <Tooltip>
                                   <TooltipTrigger render={<span className="kb-tooltip-anchor" />}>
-                                    <button
-                                      type="button"
+                                    <Badge
+                                      variant="outline"
                                       className="kb-fact-status"
                                       data-status={fact.status}
-                                      aria-pressed={statusFilter === fact.status}
-                                      aria-label={t('workbench.filterByStatus', {
-                                        status: t(`status.${fact.status}`)
-                                      })}
-                                      onClick={() => {
-                                        changeStatusFilter(statusFilter === fact.status ? 'all' : fact.status)
-                                      }}
+                                      render={
+                                        <button
+                                          type="button"
+                                          aria-pressed={statusFilter === fact.status}
+                                          aria-label={t('workbench.filterByStatus', {
+                                            status: t(`status.${fact.status}`)
+                                          })}
+                                          onClick={() => {
+                                            changeStatusFilter(statusFilter === fact.status ? 'all' : fact.status)
+                                          }}
+                                        />
+                                      }
                                     >
                                       {t(`status.${fact.status}`)}
                                       <span className="kb-num">{formatInt(fact.count)}</span>
-                                    </button>
+                                    </Badge>
                                   </TooltipTrigger>
                                   <TooltipContent>{t(`statusHint.${fact.status}`)}</TooltipContent>
                                 </Tooltip>
@@ -681,18 +684,6 @@ export function KbWorkbench({
                  listLabel={t('workbench.viewList')}
                  cardLabel={t('workbench.viewCard')}
                />
-               <Button
-                 variant="outline"
-                 size="sm"
-                 className="kb-action-secondary"
-                 aria-label={t('multimodalSearch.open')}
-                 title={t('multimodalSearch.open')}
-                 aria-pressed={multimodalOpen}
-                 onClick={() => setMultimodalOpen((open) => !open)}
-               >
-                 <IconPhoto size={15} aria-hidden="true" />
-                 <span className="kb-action-label">{t('multimodalSearch.open')}</span>
-               </Button>
               {pendingTranscribeCount > 0 && (
                 <Button
                   variant="outline"
@@ -842,59 +833,44 @@ export function KbWorkbench({
             )}
              <div className="kb-docs-scroll">
                <div className="kb-content-frame">
-                {multimodalOpen ? (
-                  <MultimodalSearch
-                    key={kbId}
-                    kbId={kbId}
-                    onOpenDoc={(id) => {
-                      setMultimodalOpen(false)
-                      onSelectDoc(id)
-                    }}
-                    onClose={() => setMultimodalOpen(false)}
-                    onMutated={onMutated}
+                {viewMode === 'list' ? (
+                  <DocumentListView
+                    docs={docs}
+                    loading={docsLoading}
+                    error={docsError}
+                    filtered={filtered}
+                    folderFilter={folderFilter}
+                    activeDocId={docId}
+                    devMode={devMode}
+                    reparsingIds={reparsingIds}
+                    onOpen={onSelectDoc}
+                    onReparse={handleReparse}
+                    onDelete={handleDeleteRequest}
                   />
                 ) : (
-                  <>
-                    {viewMode === 'list' ? (
-                      <DocumentListView
-                        docs={docs}
-                        loading={docsLoading}
-                        error={docsError}
-                        filtered={filtered}
-                        folderFilter={folderFilter}
-                        activeDocId={docId}
-                        devMode={devMode}
-                        reparsingIds={reparsingIds}
-                        onOpen={onSelectDoc}
-                        onReparse={handleReparse}
-                        onDelete={handleDeleteRequest}
-                      />
-                    ) : (
-                      <DocumentCardView
-                        docs={docs}
-                        loading={docsLoading}
-                        error={docsError}
-                        filtered={filtered}
-                        folderFilter={folderFilter}
-                        activeDocId={docId}
-                        devMode={devMode}
-                        reparsingIds={reparsingIds}
-                        onOpen={onSelectDoc}
-                        onReparse={handleReparse}
-                        onDelete={handleDeleteRequest}
-                      />
-                    )}
-                    {docsError === undefined && (docsLoading || docsTotal > 0) && (
-                      <DocumentPagination
-                        page={page}
-                        pageCount={pageCount}
-                        pageSize={pageSize}
-                        loading={docsLoading}
-                        onPageChange={onPageChange}
-                        onPageSizeChange={changePageSize}
-                      />
-                    )}
-                  </>
+                  <DocumentCardView
+                    docs={docs}
+                    loading={docsLoading}
+                    error={docsError}
+                    filtered={filtered}
+                    folderFilter={folderFilter}
+                    activeDocId={docId}
+                    devMode={devMode}
+                    reparsingIds={reparsingIds}
+                    onOpen={onSelectDoc}
+                    onReparse={handleReparse}
+                    onDelete={handleDeleteRequest}
+                  />
+                )}
+                {docsError === undefined && (docsLoading || docsTotal > 0) && (
+                  <DocumentPagination
+                    page={page}
+                    pageCount={pageCount}
+                    pageSize={pageSize}
+                    loading={docsLoading}
+                    onPageChange={onPageChange}
+                    onPageSizeChange={changePageSize}
+                  />
                 )}
               </div>
             </div>

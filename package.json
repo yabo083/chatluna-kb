@@ -1,6 +1,6 @@
 {
   "name": "chatluna-plugin-kb",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "ChatLuna v2 原生私人知识库插件（v3）：多格式 Worker 解析、混合 BM25 + 向量召回、EG2 多模态检索与完整 WebUI 工作台",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -22,6 +22,7 @@
     "scripts",
     "README.md",
     "CHANGELOG.md",
+    "PERFORMANCE.md",
     "LICENSE"
   ],
   "engines": {
@@ -109,6 +110,17 @@
       ]
     },
     "changelog": {
+      "3.1.0": {
+        "date": "2026-12-28",
+        "summary": {
+          "zh": "全面迁至 @chatluna/ui-kit 原语、强类型 Cordis 宿主绑定与 CSS 瘦身 61%",
+          "en": "Full @chatluna/ui-kit migration, typed Cordis bindings & 61% CSS reduction"
+        },
+        "body": {
+          "zh": "- **强类型 Cordis 宿主接入与多模态对齐**：新增 `src/infra/host-services.ts` 替换脆弱反射绑定，支持 `ctx.chatluna.*` 主路径与强类型 `ctx.ai.*` 降级；`view_media` / `attach_media` 图片 `ChatFileBlock` 补齐 `alt` 说明对接上游 `@chatluna/image-preview`。\n- **前后端共享语法与模块解耦**：抽取零依赖浏览器兼容 `obsidian-syntax.ts` 消除三处重复语法解析，抽离 `code-chunker.ts` 与 `text-metrics.ts` 彻底消除双向引用。\n- **彻底迁移 `@chatluna/ui-kit` + CSS 拆分瘦身**：19 个前端面板与弹窗全面换用原生 `@chatluna/ui-kit` 原语；`kb.css` 从 6,445 行拆分瘦身为 4 个视图样式模块共 2,520 行（`-61%`），`dist/client.css` 降至 89.3 KB（`-15%`），移除冗余「多模态搜索」面板与顶栏内部队列小标签。\n- **修复与性能验证**：修复未保存切换单/双节点拓扑时错显旧 `Node B` 状态的问题；附 1,010 篇/8,683 分块实机性能报告（冷加载 `0.45 ms`、BM25 `1.8–5.6 ms`、精确向量 `3.2–4.0 ms`、544/544 单测全绿）。",
+          "en": "- **Typed Cordis Bindings & Multimodal Alignment**: Added `src/infra/host-services.ts` replacing reflective host plumbing with typed `ctx.chatluna.*` / `ctx.ai.*` bindings, and added `ChatFileBlock.alt` to image outputs for `@chatluna/image-preview`.\n- **Shared Obsidian Syntax & Code Chunker**: Extracted zero-dep browser-safe `obsidian-syntax.ts` and split `code-chunker.ts` / `text-metrics.ts` with zero circular references.\n- **Full `@chatluna/ui-kit` Migration & CSS Slimming**: Migrated all 19 WebUI views/dialogs to native `@chatluna/ui-kit` primitives, split `kb.css` (`6,445 → 2,520` lines, `-61%`, `dist/client.css` `-15%`), and removed redundant workbench multimodal-search UI and noisy settings queue chips.\n- **Fix & Benchmarks**: Fixed EG2 settings status strip topology mismatch on unsaved drafts; added live `PERFORMANCE.md` benchmarks (`0.45 ms` cold load, `1.8–5.6 ms` LFS1 BM25, `3.2–4.0 ms` exact vector, `544/544` tests pass)."
+        }
+      },
       "3.0.0": {
         "date": "2026-12-28",
         "summary": {

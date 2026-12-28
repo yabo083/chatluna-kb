@@ -2,7 +2,10 @@ import * as React from 'react'
 import {
   Alert,
   AlertDescription,
+  AlertTitle,
+  Badge,
   Button,
+  Card,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -12,6 +15,11 @@ import {
   Field,
   FieldLabel,
   Input,
+  Progress,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   Textarea
 } from '@chatluna/ui-kit'
 import { toast, useTranslate } from '@chatluna/ui-client/client'
@@ -57,7 +65,7 @@ function ZipBatchSummary({ batch }: { batch: KbZipBatchResult }) {
   const shown = problems.slice(0, MAX_ZIP_REASON_ROWS)
   const hidden = problems.length - shown.length
   return (
-    <div className="kb-zip-result">
+    <Card size="sm" className="kb-zip-result">
       <p className="kb-zip-summary" role="status">
         {t('ingest.zipSummary', {
           imported: batch.imported,
@@ -68,31 +76,35 @@ function ZipBatchSummary({ batch }: { batch: KbZipBatchResult }) {
         })}
       </p>
       {shown.length > 0 && (
-        <div className="kb-zip-reasons-box">
-          <span className="kb-zip-reasons-title">{t('ingest.zipReasons')}</span>
-          <ul className="kb-zip-reasons">
-            {shown.map((entry, index) => {
-              const reason = entry.reason?.trim() ?? ''
-              return (
-                <li key={`${entry.path}-${index}`} className="kb-zip-reason" data-status={entry.status}>
-                  <span className="kb-zip-reason-path" title={entry.path}>
-                    {entry.path}
-                  </span>
-                  <span className="kb-zip-reason-text">
-                    {reason === ''
-                      ? t('ingest.zipReasonUnknown')
-                      : (friendlyErrorText(reason, t) ?? reason)}
-                  </span>
-                </li>
-              )
-            })}
-          </ul>
-          {hidden > 0 && (
-            <p className="kb-zip-more">{t('ingest.zipMore', { count: hidden })}</p>
-          )}
-        </div>
+        <Alert className="kb-zip-reasons-box" role="note">
+          <AlertTitle className="kb-zip-reasons-title">{t('ingest.zipReasons')}</AlertTitle>
+          <AlertDescription>
+            <ul className="kb-zip-reasons">
+              {shown.map((entry, index) => {
+                const reason = entry.reason?.trim() ?? ''
+                return (
+                  <li key={`${entry.path}-${index}`} className="kb-zip-reason" data-status={entry.status}>
+                    <span className="kb-zip-reason-path" title={entry.path}>
+                      {entry.path}
+                    </span>
+                    <span className="kb-zip-reason-text">
+                      {reason === ''
+                        ? t('ingest.zipReasonUnknown')
+                        : (friendlyErrorText(reason, t) ?? reason)}
+                    </span>
+                  </li>
+                )
+              })}
+            </ul>
+            {hidden > 0 && (
+              <Badge variant="outline" className="kb-zip-more">
+                {t('ingest.zipMore', { count: hidden })}
+              </Badge>
+            )}
+          </AlertDescription>
+        </Alert>
       )}
-    </div>
+    </Card>
   )
 }
 
@@ -263,6 +275,59 @@ export function IngestDialog({
       .finally(() => setSubmitting(false))
   }
 
+  const batchPercent =
+    items.length === 0
+      ? 0
+      : Math.round(
+          (items.filter((item) => item.status === 'done' || item.status === 'failed').length /
+            items.length) *
+            100
+        )
+
+  const titleField = (
+    <Field>
+      <FieldLabel htmlFor="kb-ingest-title">{t('ingest.titleField')}</FieldLabel>
+      <Input
+        id="kb-ingest-title"
+        value={title}
+        onChange={(event: React.ChangeEvent<HTMLInputElement>) => setTitle(event.target.value)}
+        placeholder={t('ingest.titleField')}
+      />
+    </Field>
+  )
+
+  const dateFields = (
+    <div className="grid gap-3 sm:grid-cols-3">
+      <Field>
+        <FieldLabel htmlFor="kb-ingest-doc-date">{t('ingest.docDate')}</FieldLabel>
+        <Input
+          id="kb-ingest-doc-date"
+          type="date"
+          value={docDate}
+          onChange={(event: React.ChangeEvent<HTMLInputElement>) => setDocDate(event.target.value)}
+        />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="kb-ingest-from">{t('ingest.effectiveFrom')}</FieldLabel>
+        <Input
+          id="kb-ingest-from"
+          type="date"
+          value={effectiveFrom}
+          onChange={(event: React.ChangeEvent<HTMLInputElement>) => setEffectiveFrom(event.target.value)}
+        />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor="kb-ingest-until">{t('ingest.effectiveUntil')}</FieldLabel>
+        <Input
+          id="kb-ingest-until"
+          type="date"
+          value={effectiveUntil}
+          onChange={(event: React.ChangeEvent<HTMLInputElement>) => setEffectiveUntil(event.target.value)}
+        />
+      </Field>
+    </div>
+  )
+
   return (
     <Dialog
       open
@@ -276,9 +341,26 @@ export function IngestDialog({
           <DialogDescription>{t('ingest.description')}</DialogDescription>
         </DialogHeader>
         <form className="flex min-h-0 flex-1 flex-col gap-3" onSubmit={submit}>
-          <div className="-m-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
-            {mode === 'file' && (
-              <>
+          <Tabs
+            value={mode}
+            onValueChange={(value: string | number) => {
+              if (value === 'file' || value === 'text' || value === 'url') switchMode(value)
+            }}
+            className="kb-ingest-tabs"
+          >
+            <TabsList className="kb-ingest-mode-tabs" aria-label={t('ingest.title')}>
+              <TabsTrigger value="file" disabled={submitting || processing}>
+                {t('ingest.tab.file')}
+              </TabsTrigger>
+              <TabsTrigger value="text" disabled={submitting || processing}>
+                {t('ingest.tab.text')}
+              </TabsTrigger>
+              <TabsTrigger value="url" disabled={submitting || processing}>
+                {t('ingest.tab.url')}
+              </TabsTrigger>
+            </TabsList>
+            <div className="-m-1 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-1">
+              <TabsContent value="file" className="kb-ingest-panel">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -289,8 +371,9 @@ export function IngestDialog({
                     event.target.value = ''
                   }}
                 />
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
                   className="kb-dropzone"
                   data-active={dragActive ? 'true' : 'false'}
                   disabled={processing}
@@ -322,144 +405,99 @@ export function IngestDialog({
                   <span className="kb-dropzone-hint">
                     {t('ingest.dropHint', { max: MAX_BATCH_FILES, mb: MAX_FILE_MB })}
                   </span>
-                </button>
+                </Button>
                 {notice !== undefined && (
-                  <p className="kb-ingest-notice" role="status">
-                    {notice}
-                  </p>
+                  <Alert className="kb-ingest-notice" data-tone="warning" role="status">
+                    <AlertDescription>{notice}</AlertDescription>
+                  </Alert>
+                )}
+                {items.length > 0 && (
+                  <Progress
+                    className="kb-upload-progress"
+                    value={batchPercent}
+                    max={100}
+                    aria-label={t('ingest.tab.file')}
+                  />
                 )}
                 {items.length > 0 && (
                   <ul className="kb-upload-list">
-                    {items.map((item) => (
-                      <li key={item.id} className="kb-upload-item" data-status={item.status}>
-                        <span className="kb-upload-file">
-                          <span className="kb-upload-name" title={item.file.name}>
-                            {item.file.name}
-                          </span>
-                          <span className="kb-upload-size">{formatBytes(item.file.size)}</span>
-                        </span>
-                        <span
-                          className="kb-upload-status"
-                          data-status={item.status}
-                          title={t(`ingest.statusHint.${item.status}`)}
-                        >
-                          {item.status === 'queued' && t('ingest.status.queued')}
-                          {item.status === 'uploading' &&
-                            (isZipFile(item.file) ? t('ingest.zipImporting') : t('ingest.status.uploading'))}
-                          {item.status === 'done' && t('ingest.status.done')}
-                          {item.status === 'failed' &&
-                            (item.error === undefined ? t('ingest.status.failed') : item.error)}
-                        </span>
-                        {item.zipBatch !== undefined && <ZipBatchSummary batch={item.zipBatch} />}
-                      </li>
-                    ))}
+                    {items.map((item) => {
+                      let statusLabel: string
+                      if (item.status === 'queued') statusLabel = t('ingest.status.queued')
+                      else if (item.status === 'uploading') {
+                        statusLabel = isZipFile(item.file)
+                          ? t('ingest.zipImporting')
+                          : t('ingest.status.uploading')
+                      } else if (item.status === 'done') statusLabel = t('ingest.status.done')
+                      else {
+                        statusLabel =
+                          item.error === undefined ? t('ingest.status.failed') : item.error
+                      }
+                      let statusVariant: 'outline' | 'secondary' | 'default' | 'destructive' =
+                        'outline'
+                      if (item.status === 'uploading') statusVariant = 'secondary'
+                      else if (item.status === 'done') statusVariant = 'default'
+                      else if (item.status === 'failed') statusVariant = 'destructive'
+                      return (
+                        <li key={item.id}>
+                          <Card size="sm" className="kb-upload-item" data-status={item.status}>
+                            <span className="kb-upload-file">
+                              <span className="kb-upload-name" title={item.file.name}>
+                                {item.file.name}
+                              </span>
+                              <span className="kb-upload-size">{formatBytes(item.file.size)}</span>
+                            </span>
+                            <Badge
+                              variant={statusVariant}
+                              className="kb-upload-status"
+                              data-status={item.status}
+                              title={t(`ingest.statusHint.${item.status}`)}
+                            >
+                              {statusLabel}
+                            </Badge>
+                            {item.zipBatch !== undefined && <ZipBatchSummary batch={item.zipBatch} />}
+                          </Card>
+                        </li>
+                      )
+                    })}
                   </ul>
                 )}
-                <div className="kb-ingest-secondary">
-                  <span className="kb-muted">{t('ingest.otherOptions')}</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={submitting || processing}
-                    onClick={() => switchMode('text')}
-                  >
-                    {t('ingest.tab.text')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={submitting || processing}
-                    onClick={() => switchMode('url')}
-                  >
-                    {t('ingest.tab.url')}
-                  </Button>
-                </div>
-              </>
-            )}
-            {mode !== 'file' && (
-              <>
-                <div className="kb-ingest-secondary">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={submitting || processing}
-                    onClick={() => switchMode('file')}
-                  >
-                    {t('ingest.backToFiles')}
-                  </Button>
-                </div>
+              </TabsContent>
+              <TabsContent value="text" className="kb-ingest-panel">
+                {titleField}
                 <Field>
-                  <FieldLabel htmlFor="kb-ingest-title">{t('ingest.titleField')}</FieldLabel>
-                  <Input
-                    id="kb-ingest-title"
-                    value={title}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => setTitle(event.target.value)}
-                    placeholder={t('ingest.titleField')}
+                  <FieldLabel htmlFor="kb-ingest-content">{t('ingest.contentField')}</FieldLabel>
+                  <Textarea
+                    id="kb-ingest-content"
+                    className="min-h-44"
+                    value={content}
+                    onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) => setContent(event.target.value)}
+                    placeholder={t('ingest.contentPlaceholder')}
                   />
                 </Field>
-                {mode === 'text' ? (
-                  <Field>
-                    <FieldLabel htmlFor="kb-ingest-content">{t('ingest.contentField')}</FieldLabel>
-                    <Textarea
-                      id="kb-ingest-content"
-                      className="min-h-44"
-                      value={content}
-                      onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) => setContent(event.target.value)}
-                      placeholder={t('ingest.contentPlaceholder')}
-                    />
-                  </Field>
-                ) : (
-                  <Field>
-                    <FieldLabel htmlFor="kb-ingest-url">{t('ingest.urlField')}</FieldLabel>
-                    <Input
-                      id="kb-ingest-url"
-                      type="url"
-                      value={url}
-                      onChange={(event: React.ChangeEvent<HTMLInputElement>) => setUrl(event.target.value)}
-                      placeholder={t('ingest.urlPlaceholder')}
-                    />
-                  </Field>
-                )}
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <Field>
-                    <FieldLabel htmlFor="kb-ingest-doc-date">{t('ingest.docDate')}</FieldLabel>
-                    <Input
-                      id="kb-ingest-doc-date"
-                      type="date"
-                      value={docDate}
-                      onChange={(event: React.ChangeEvent<HTMLInputElement>) => setDocDate(event.target.value)}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="kb-ingest-from">{t('ingest.effectiveFrom')}</FieldLabel>
-                    <Input
-                      id="kb-ingest-from"
-                      type="date"
-                      value={effectiveFrom}
-                      onChange={(event: React.ChangeEvent<HTMLInputElement>) => setEffectiveFrom(event.target.value)}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="kb-ingest-until">{t('ingest.effectiveUntil')}</FieldLabel>
-                    <Input
-                      id="kb-ingest-until"
-                      type="date"
-                      value={effectiveUntil}
-                      onChange={(event: React.ChangeEvent<HTMLInputElement>) => setEffectiveUntil(event.target.value)}
-                    />
-                  </Field>
-                </div>
-              </>
-            )}
-            {error !== undefined && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-          </div>
+                {dateFields}
+              </TabsContent>
+              <TabsContent value="url" className="kb-ingest-panel">
+                {titleField}
+                <Field>
+                  <FieldLabel htmlFor="kb-ingest-url">{t('ingest.urlField')}</FieldLabel>
+                  <Input
+                    id="kb-ingest-url"
+                    type="url"
+                    value={url}
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => setUrl(event.target.value)}
+                    placeholder={t('ingest.urlPlaceholder')}
+                  />
+                </Field>
+                {dateFields}
+              </TabsContent>
+              {error !== undefined && (
+                <Alert variant="destructive">
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
+            </div>
+          </Tabs>
           <DialogFooter>
             {mode === 'file' ? (
               <Button type="button" variant="outline" onClick={onClose} disabled={submitting || processing}>

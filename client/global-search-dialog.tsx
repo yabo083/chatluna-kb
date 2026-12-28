@@ -1,10 +1,17 @@
 import * as React from 'react'
 import {
+  Alert,
+  AlertDescription,
+  Badge,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
   Input
 } from '@chatluna/ui-kit'
 import { apiErrorMessage, useTranslate } from '@chatluna/ui-client/client'
@@ -219,28 +226,42 @@ export function GlobalSearchDialog({
         </div>
         <div className="kb-global-search-body">
           {kbs.length === 0 && (
-            <p className="kb-global-search-empty">{t('globalSearch.noKb')}</p>
+            <Empty className="kb-global-search-empty">
+              <EmptyHeader>
+                <EmptyTitle>{t('globalSearch.noKb')}</EmptyTitle>
+              </EmptyHeader>
+            </Empty>
           )}
           {kbs.length > 0 && trimmedQuery === '' && (
-            <p className="kb-global-search-empty">{t('globalSearch.hint')}</p>
+            <Empty className="kb-global-search-empty">
+              <EmptyHeader>
+                <EmptyDescription>{t('globalSearch.hint')}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           )}
           {kbs.length > 0 && trimmedQuery !== '' && searching && (
-            <p className="kb-global-search-state">{t('globalSearch.searching')}</p>
+            <Empty className="kb-global-search-state" role="status">
+              <EmptyHeader>
+                <EmptyDescription>{t('globalSearch.searching')}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           )}
           {kbs.length > 0 && trimmedQuery !== '' && !searching && error !== undefined && (
-            <p className="kb-global-search-error" role="alert">
-              {t('globalSearch.failed', { message: error })}
-            </p>
+            <Alert variant="destructive" className="kb-global-search-error">
+              <AlertDescription>{t('globalSearch.failed', { message: error })}</AlertDescription>
+            </Alert>
           )}
           {kbs.length > 0 &&
             trimmedQuery !== '' &&
             !searching &&
             error === undefined &&
             results.length === 0 && (
-              <div className="kb-global-search-empty">
-                <strong>{t('globalSearch.empty')}</strong>
-                <span>{t('globalSearch.emptyHint')}</span>
-              </div>
+              <Empty className="kb-global-search-empty">
+                <EmptyHeader>
+                  <EmptyTitle>{t('globalSearch.empty')}</EmptyTitle>
+                  <EmptyDescription>{t('globalSearch.emptyHint')}</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
             )}
           {kbs.length > 0 &&
             trimmedQuery !== '' &&
@@ -256,11 +277,13 @@ export function GlobalSearchDialog({
                     onClick={() => openHit(hit)}
                   >
                     <span className="kb-global-search-hit-head">
-                      <span className="kb-global-search-kb">{hit.kbName}</span>
+                      <Badge variant="outline" className="kb-global-search-kb">
+                        {hit.kbName}
+                      </Badge>
                       {devMode && (
-                        <span className="kb-global-search-score kb-num">
+                        <Badge variant="secondary" className="kb-global-search-score kb-num">
                           {t('globalSearch.devScore', { score: hit.score.toFixed(4) })}
-                        </span>
+                        </Badge>
                       )}
                     </span>
                     <span className="kb-global-search-hit-title">{hit.title}</span>

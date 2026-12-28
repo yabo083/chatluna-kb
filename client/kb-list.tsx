@@ -3,7 +3,13 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
+  Badge,
   Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
   Empty,
   EmptyContent,
   EmptyDescription,
@@ -15,6 +21,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Separator,
   Skeleton,
   Table,
   TableBody,
@@ -158,11 +165,13 @@ export function KbList({
         {loading && kbs === undefined && viewMode === 'card' && (
           <div className="kb-card-grid" aria-hidden="true">
             {Array.from({ length: SKELETON_COUNT }, (_, index) => (
-              <div key={index} className="kb-card kb-card-skeleton">
-                <Skeleton className="kb-skeleton-line" />
-                <Skeleton className="kb-skeleton-line kb-skeleton-line--short" />
-                <Skeleton className="kb-skeleton-line" />
-              </div>
+              <Card key={index} size="sm" className="kb-card kb-card-skeleton">
+                <CardContent className="kb-skeleton-card-body">
+                  <Skeleton className="kb-skeleton-line" />
+                  <Skeleton className="kb-skeleton-line kb-skeleton-line--short" />
+                  <Skeleton className="kb-skeleton-line" />
+                </CardContent>
+              </Card>
             ))}
           </div>
         )}
@@ -190,42 +199,55 @@ export function KbList({
         {sorted.length > 0 && viewMode === 'card' && (
           <div className="kb-card-grid">
             {sorted.map((kb) => (
-              <button
+              <Card
                 key={kb.kbId}
-                type="button"
+                size="sm"
                 className="kb-card"
+                role="button"
+                tabIndex={0}
                 aria-label={kb.name}
                 onClick={() => onOpenKb(kb.kbId)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    onOpenKb(kb.kbId)
+                  }
+                }}
               >
-                <span className="kb-card-head">
-                  <KbTypeGlyph />
-                  <span className="kb-card-title" title={kb.name}>
-                    {kb.name}
-                  </span>
-                  <IconChevronRight size={16} aria-hidden="true" className="kb-card-chevron" />
-                </span>
-                <span className="kb-card-desc" data-empty={kb.description === '' ? 'true' : 'false'}>
-                  {kb.description === '' ? t('list.noDescription') : kb.description}
-                </span>
-                <span className="kb-card-stats">
-                  <span className="kb-card-stat">
-                    <strong className="kb-num">{formatInt(kb.docCount)}</strong>
-                    {t('stats.docs')}
-                  </span>
-                  {devMode && (
-                    <>
-                      <span className="kb-card-stat">
-                        <strong className="kb-num">{formatInt(kb.chunkCount)}</strong>
-                        {t('stats.chunks')}
-                      </span>
-                      <span className="kb-card-stat">
-                        <strong className="kb-num">{formatInt(kb.vectorCount)}</strong>
-                        {t('stats.vectors')}
-                      </span>
-                    </>
-                  )}
-                </span>
-              </button>
+                <CardHeader className="kb-card-head">
+                  <div className="kb-card-head-row">
+                    <KbTypeGlyph />
+                    <CardTitle className="kb-card-title" title={kb.name}>
+                      {kb.name}
+                    </CardTitle>
+                    <IconChevronRight size={16} aria-hidden="true" className="kb-card-chevron" />
+                  </div>
+                </CardHeader>
+                <CardContent className="kb-card-body">
+                  <CardDescription className="kb-card-desc" data-empty={kb.description === '' ? 'true' : 'false'}>
+                    {kb.description === '' ? t('list.noDescription') : kb.description}
+                  </CardDescription>
+                  <Separator />
+                  <div className="kb-card-stats">
+                    <Badge variant="secondary" className="kb-card-stat">
+                      <strong className="kb-num">{formatInt(kb.docCount)}</strong>
+                      <span>{t('stats.docs')}</span>
+                    </Badge>
+                    {devMode && (
+                      <>
+                        <Badge variant="secondary" className="kb-card-stat">
+                          <strong className="kb-num">{formatInt(kb.chunkCount)}</strong>
+                          <span>{t('stats.chunks')}</span>
+                        </Badge>
+                        <Badge variant="secondary" className="kb-card-stat">
+                          <strong className="kb-num">{formatInt(kb.vectorCount)}</strong>
+                          <span>{t('stats.vectors')}</span>
+                        </Badge>
+                      </>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
             ))}
           </div>
         )}

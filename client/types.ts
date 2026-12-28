@@ -306,13 +306,6 @@ export interface KbProbeResult {
   reason?: KbProbeReason
 }
 
-export interface KbMultimodalSearchRequest {
-  kbId: string
-  query?: string
-  image?: string
-  audio?: string
-}
-
 export interface KbEg2NodeStatusView {
   online: boolean | null
   latencyMs: number | null

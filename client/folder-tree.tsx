@@ -1,4 +1,14 @@
 import * as React from 'react'
+import {
+  Badge,
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+  Button
+} from '@chatluna/ui-kit'
 import { useTranslate } from '@chatluna/ui-client/client'
 import {
   IconChevronDown,
@@ -111,36 +121,33 @@ export function FolderBreadcrumb({
   const crumbs = React.useMemo(() => folderBreadcrumbs(path), [path])
   if (crumbs.length === 0) return null
   return (
-    <nav className="kb-folder-breadcrumb kb-workbench-breadcrumb" aria-label={t('folders.breadcrumb')}>
-      {crumbs.map((crumb, index) => {
-        const last = index === crumbs.length - 1
-        return (
-          <React.Fragment key={crumb.path}>
-            <span className="kb-folder-crumb-sep" aria-hidden="true">
-              /
-            </span>
-            {last ? (
-              <span
-                className="kb-folder-crumb kb-folder-crumb--current"
-                aria-current="page"
-                title={crumb.path}
-              >
-                {crumb.name}
-              </span>
-            ) : (
-              <button
-                type="button"
-                className="kb-folder-crumb"
-                title={crumb.path}
-                onClick={() => onSelect(crumb.path)}
-              >
-                {crumb.name}
-              </button>
-            )}
-          </React.Fragment>
-        )
-      })}
-    </nav>
+    <Breadcrumb className="kb-folder-breadcrumb kb-workbench-breadcrumb" aria-label={t('folders.breadcrumb')}>
+      <BreadcrumbList className="kb-folder-breadcrumb-list">
+        {crumbs.map((crumb, index) => {
+          const last = index === crumbs.length - 1
+          return (
+            <React.Fragment key={crumb.path}>
+              <BreadcrumbItem>
+                {last ? (
+                  <BreadcrumbPage className="kb-folder-crumb kb-folder-crumb--current" title={crumb.path}>
+                    {crumb.name}
+                  </BreadcrumbPage>
+                ) : (
+                  <BreadcrumbLink
+                    className="kb-folder-crumb"
+                    title={crumb.path}
+                    render={<button type="button" onClick={() => onSelect(crumb.path)} />}
+                  >
+                    {crumb.name}
+                  </BreadcrumbLink>
+                )}
+              </BreadcrumbItem>
+              {!last && <BreadcrumbSeparator />}
+            </React.Fragment>
+          )
+        })}
+      </BreadcrumbList>
+    </Breadcrumb>
   )
 }
 
@@ -166,8 +173,10 @@ function FolderTreeItem({
     <li className="kb-folder-item">
       <div className="kb-folder-row">
         {hasChildren ? (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             className="kb-folder-toggle"
             aria-expanded={isExpanded}
             aria-label={toggleLabel}
@@ -177,12 +186,14 @@ function FolderTreeItem({
             {isExpanded
               ? <IconChevronDown size={13} aria-hidden="true" />
               : <IconChevronRight size={13} aria-hidden="true" />}
-          </button>
+          </Button>
         ) : (
           <span className="kb-folder-toggle-spacer" aria-hidden="true" />
         )}
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           className="kb-folder-node"
           aria-current={active ? 'true' : 'false'}
           title={node.path}
@@ -190,8 +201,10 @@ function FolderTreeItem({
         >
           <IconFolder size={14} aria-hidden="true" className="kb-folder-icon" />
           <span className="kb-folder-name">{node.name}</span>
-          <span className="kb-folder-count kb-num">{formatInt(node.totalCount)}</span>
-        </button>
+          <Badge variant="secondary" className="kb-folder-count kb-num">
+            {formatInt(node.totalCount)}
+          </Badge>
+        </Button>
       </div>
       {isExpanded && (
         <ul className="kb-folder-tree kb-folder-tree--nested">
@@ -248,8 +261,10 @@ export function FolderSidebar({
 
   return (
     <div className="kb-folder-nav">
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="sm"
         className="kb-folder-all"
         aria-current={activePath === '' ? 'true' : 'false'}
         title={t('folders.all')}
@@ -257,8 +272,10 @@ export function FolderSidebar({
       >
         <IconFolder size={14} aria-hidden="true" className="kb-folder-icon" />
         <span className="kb-folder-name">{t('folders.all')}</span>
-        <span className="kb-folder-count kb-num">{formatInt(totalDocs)}</span>
-      </button>
+        <Badge variant="secondary" className="kb-folder-count kb-num">
+          {formatInt(totalDocs)}
+        </Badge>
+      </Button>
       {tree.length > 0 && (
         <ul className="kb-folder-tree">
           {tree.map((node) => (

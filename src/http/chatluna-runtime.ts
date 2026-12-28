@@ -5,8 +5,29 @@
 
 import type { Context } from 'cordis'
 import { Schema } from '@chatluna/schema'
-import type { VectorHit, VectorItem, VectorSearchOptions, VectorService } from '@chatluna/vector'
+import type { VectorHit, VectorItem, VectorSearchOptions, VectorService, VectorStore } from '@chatluna/vector'
 import { permissionsFromService, resolveScope, type ScopeConfig } from '../infra/policy/scope.ts'
+import {
+  bindHostAiOperation,
+  getHostChatLuna,
+  getHostAi,
+  getHostCalendar,
+  getHostConfig,
+  getHostCredentials,
+  getHostRouting,
+  getHostWebUi,
+  resolveHostService,
+  type HostAiEmbedParams,
+  type HostAiRerankParams,
+  type HostChatOptions,
+  type HostConfigService,
+  type HostContextLike,
+  type HostCredentialsService,
+  type HostEmbedResult,
+  type HostRerankResult,
+  type HostRoutingService,
+  type HostWebUiService
+} from '../infra/host-services.ts'
 import type { CallRerank } from '../search/rerank.ts'
 import type {
   EmbedFunction,
@@ -33,6 +54,29 @@ import { isRecord, readField } from '../infra/unknown.ts'
 const EMBED_TIMEOUT_MS = 30_000
 const VECTOR_OP_TIMEOUT_MS = 15_000
 const VECTOR_SEARCH_TIMEOUT_MS = 10_000
+
+interface VectorOptionalMethods {
+  count?(ns: string): Promise<unknown>
+  stats?(ns: string, options?: KbVectorStatsOptions): Promise<unknown>
+  namespaces?(): Promise<unknown>
+  upsertFulltext?(ns: string, items: readonly KbFulltextItem[]): Promise<unknown>
+  searchFulltext?(ns: string, query: string, options?: KbFulltextSearchOptions): Promise<unknown>
+  flush?(ns: string): Promise<unknown>
+  compact?(ns: string): Promise<unknown>
+}
+
+type VectorExtraMethod = keyof VectorOptionalMethods
+
+type HostVectorBackend = VectorStore & VectorOptionalMethods
+
+type HostVectorService = Omit<VectorService, 'search'> &
+  VectorOptionalMethods & {
+    search(
+      ns: string,
+      embedding: readonly number[],
+      options?: KbVectorSearchOptions | VectorSearchOptions
+    ): Promise<readonly VectorHit[]>
+  }
 
 export interface KbCalendarSource {
   id: 'kb'
@@ -106,21 +150,34 @@ function withTimeout<T>(task: Promise<T>, timeoutMs: number, label: string): Pro
 
 export function bindEmbed(ctx: Context, model: string): EmbedFunction {
   const resolved = resolveEmbedModel(model)
+  const host: HostContextLike = ctx
   return async (texts, overrideModel) => {
-    const raw: unknown = ctx.get('chatluna')
-    if (typeof raw !== 'object' || raw === null) {
-      throw new Error('chatluna embed service unavailable')
-    }
-    const embed: unknown = Reflect.get(raw, 'embed')
-    if (typeof embed !== 'function') {
-      throw new Error('chatluna embed verb unavailable')
-    }
     const target = overrideModel !== undefined && overrideModel.trim() !== '' ? overrideModel.trim() : resolved
-    const result: unknown = await withTimeout(
-      Promise.resolve(Reflect.apply(embed, raw, [texts, { model: target }])),
-      EMBED_TIMEOUT_MS,
-      'chatluna embed'
-    )
+    const chatluna = getHostChatLuna(host)
+    const ai = getHostAi(host)
+    const execute = async (): Promise<unknown> => {
+      const chatlunaEmbed = chatluna?.embed
+      if (chatluna !== undefined && typeof chatlunaEmbed === 'function') {
+        return chatlunaEmbed.call(chatluna, texts, { model: target })
+      }
+      const createEmbed = ai?.embed
+      if (ai === undefined || typeof createEmbed !== 'function') {
+        throw new Error(
+          chatluna === undefined ? 'chatluna embed service unavailable' : 'chatluna embed verb unavailable'
+        )
+      }
+      const operation = createEmbed.call(ai, target)
+      const bound = await bindHostAiOperation<HostAiEmbedParams, Promise<HostEmbedResult>>(operation, {
+        timeout: { total: EMBED_TIMEOUT_MS }
+      })
+      if (bound === undefined) {
+        throw new Error(
+          chatluna === undefined ? 'chatluna embed service unavailable' : 'chatluna embed verb unavailable'
+        )
+      }
+      return bound.call({ values: texts })
+    }
+    const result: unknown = await withTimeout(execute(), EMBED_TIMEOUT_MS, 'chatluna embed')
     const embeddings: unknown = readField(result, 'embeddings')
     if (!Array.isArray(embeddings)) throw new Error('embed result missing embeddings')
     const out: number[][] = []
@@ -139,24 +196,48 @@ export function bindEmbed(ctx: Context, model: string): EmbedFunction {
   }
 }
 
+function noModelError(message: string): Error {
+  return Object.assign(new Error(message), { name: 'NoModelError', code: 'NO_MODEL' })
+}
+
 export function bindRerank(ctx: Context): CallRerank {
+  const host: HostContextLike = ctx
   return async (query, docs, options) => {
-    const raw: unknown = ctx.get('chatluna')
-    if (typeof raw !== 'object' || raw === null) {
-      throw Object.assign(new Error('chatluna rerank service unavailable'), { name: 'NoModelError', code: 'NO_MODEL' })
+    const chatluna = getHostChatLuna(host)
+    const rerank = chatluna?.rerank
+    if (chatluna !== undefined && typeof rerank === 'function') {
+      const result: unknown = await rerank.call(chatluna, query, docs, options)
+      return result
     }
-    const rerank: unknown = Reflect.get(raw, 'rerank')
-    if (typeof rerank !== 'function') {
-      throw Object.assign(new Error('chatluna rerank verb unavailable'), { name: 'NoModelError', code: 'NO_MODEL' })
+    const ai = getHostAi(host)
+    const createRerank = ai?.rerank
+    if (ai === undefined || typeof createRerank !== 'function') {
+      throw noModelError(
+        chatluna === undefined ? 'chatluna rerank service unavailable' : 'chatluna rerank verb unavailable'
+      )
     }
-    const result: unknown = await Reflect.apply(rerank, raw, [query, docs, options])
-    return result
+    const requested = options.model.trim()
+    const model = requested === '' ? '@rerank' : requested
+    const operation = createRerank.call(ai, model)
+    const bound = await bindHostAiOperation<HostAiRerankParams, Promise<HostRerankResult>>(operation, {
+      signal: options.signal
+    })
+    if (bound === undefined) throw noModelError('chatluna rerank verb unavailable')
+    return await bound.call({
+      query,
+      documents: docs,
+      topN: options.topN
+    })
   }
 }
 
-function isVectorService(value: unknown): value is VectorService {
-  if (typeof value !== 'object' || value === null) return false
-  return ['upsert', 'search', 'remove', 'clear'].every((method) => typeof Reflect.get(value, method) === 'function')
+function isHostVectorService(value: unknown): value is HostVectorService {
+  if (!isRecord(value)) return false
+  return ['upsert', 'search', 'remove', 'clear'].every((method) => typeof value[method] === 'function')
+}
+
+function isHostVectorBackend(value: unknown): value is HostVectorBackend {
+  return isRecord(value)
 }
 
 function readFiniteNumber(value: unknown): number | undefined {
@@ -235,27 +316,26 @@ function parseFulltextHits(raw: unknown): KbFulltextHit[] {
 }
 
 export function bindVector(ctx: Context): KbVectorStore {
-  const getService = (): VectorService | undefined => {
-    const service: unknown = ctx.get('vector')
-    return isVectorService(service) ? service : undefined
-  }
-  const getBackend = (): Record<string, unknown> | undefined => {
+  const host: HostContextLike = ctx
+  const getService = (): HostVectorService | undefined =>
+    resolveHostService(host, 'vector', isHostVectorService)
+  const getBackend = (): HostVectorBackend | undefined => {
     const service = getService()
     if (service === undefined) return undefined
-    const backend: unknown = Reflect.get(service, 'backend')
-    return isRecord(backend) ? backend : undefined
+    const backend: unknown = service.backend
+    return isHostVectorBackend(backend) ? backend : undefined
   }
-  const hasBackendMethod = (method: string): boolean => {
+  const hasBackendMethod = (method: VectorExtraMethod): boolean => {
     const service = getService()
     if (service === undefined) return false
-    if (typeof Reflect.get(service, method) !== 'function') return false
+    if (typeof service[method] !== 'function') return false
     const backend = getBackend()
     return backend !== undefined && typeof backend[method] === 'function'
   }
   return {
     get name(): string {
       const backend = getBackend()
-      const backendName = backend === undefined ? undefined : backend['name']
+      const backendName = backend?.name
       return typeof backendName === 'string' ? backendName : 'chatluna-vector'
     },
     get supportsNativeFulltext(): boolean {
@@ -279,10 +359,10 @@ export function bindVector(ctx: Context): KbVectorStore {
     ): Promise<readonly VectorHit[]> => {
       const service = getService()
       if (service === undefined) return []
-      const searchFn: unknown = Reflect.get(service, 'search')
+      const searchFn = service.search
       if (typeof searchFn !== 'function') return []
       const result: unknown = await withTimeout(
-        Promise.resolve(Reflect.apply(searchFn, service, [ns, embedding, options])),
+        Promise.resolve(searchFn.call(service, ns, embedding, options)),
         VECTOR_SEARCH_TIMEOUT_MS,
         'vector search'
       )
@@ -301,10 +381,10 @@ export function bindVector(ctx: Context): KbVectorStore {
     count: async (ns: string): Promise<number> => {
       const service = getService()
       if (service === undefined || !hasBackendMethod('count')) return 0
-      const fn: unknown = Reflect.get(service, 'count')
-      if (typeof fn !== 'function') return 0
+      const count = service.count
+      if (typeof count !== 'function') return 0
       const result: unknown = await withTimeout(
-        Promise.resolve(Reflect.apply(fn, service, [ns])),
+        Promise.resolve(count.call(service, ns)),
         VECTOR_SEARCH_TIMEOUT_MS,
         'vector count'
       )
@@ -313,12 +393,10 @@ export function bindVector(ctx: Context): KbVectorStore {
     stats: async (ns: string, options?: KbVectorStatsOptions): Promise<KbVectorNamespaceStats> => {
       const service = getService()
       if (service === undefined || !hasBackendMethod('stats')) return { count: 0, exists: false }
-      const fn: unknown = Reflect.get(service, 'stats')
-      if (typeof fn !== 'function') return { count: 0, exists: false }
+      const stats = service.stats
+      if (typeof stats !== 'function') return { count: 0, exists: false }
       const result: unknown = await withTimeout(
-        Promise.resolve(
-          Reflect.apply(fn, service, options === undefined ? [ns] : [ns, options])
-        ),
+        Promise.resolve(options === undefined ? stats.call(service, ns) : stats.call(service, ns, options)),
         VECTOR_SEARCH_TIMEOUT_MS,
         'vector stats'
       )
@@ -327,10 +405,10 @@ export function bindVector(ctx: Context): KbVectorStore {
     namespaces: async (): Promise<readonly string[]> => {
       const service = getService()
       if (service === undefined || !hasBackendMethod('namespaces')) return []
-      const fn: unknown = Reflect.get(service, 'namespaces')
-      if (typeof fn !== 'function') return []
+      const namespaces = service.namespaces
+      if (typeof namespaces !== 'function') return []
       const result: unknown = await withTimeout(
-        Promise.resolve(Reflect.apply(fn, service, [])),
+        Promise.resolve(namespaces.call(service)),
         VECTOR_SEARCH_TIMEOUT_MS,
         'vector namespaces'
       )
@@ -341,10 +419,10 @@ export function bindVector(ctx: Context): KbVectorStore {
       if (service === undefined || !hasBackendMethod('upsertFulltext')) {
         throw new Error('vector fulltext service unavailable')
       }
-      const fn: unknown = Reflect.get(service, 'upsertFulltext')
-      if (typeof fn !== 'function') throw new Error('vector fulltext service unavailable')
+      const upsertFulltext = service.upsertFulltext
+      if (typeof upsertFulltext !== 'function') throw new Error('vector fulltext service unavailable')
       await withTimeout(
-        Promise.resolve(Reflect.apply(fn, service, [ns, items])),
+        Promise.resolve(upsertFulltext.call(service, ns, items)),
         VECTOR_OP_TIMEOUT_MS,
         'vector fulltext upsert'
       )
@@ -356,11 +434,13 @@ export function bindVector(ctx: Context): KbVectorStore {
     ): Promise<readonly KbFulltextHit[]> => {
       const service = getService()
       if (service === undefined || !hasBackendMethod('searchFulltext')) return []
-      const fn: unknown = Reflect.get(service, 'searchFulltext')
-      if (typeof fn !== 'function') return []
+      const searchFulltext = service.searchFulltext
+      if (typeof searchFulltext !== 'function') return []
       const result: unknown = await withTimeout(
         Promise.resolve(
-          Reflect.apply(fn, service, options === undefined ? [ns, query] : [ns, query, options])
+          options === undefined
+            ? searchFulltext.call(service, ns, query)
+            : searchFulltext.call(service, ns, query, options)
         ),
         VECTOR_SEARCH_TIMEOUT_MS,
         'vector fulltext search'
@@ -370,10 +450,10 @@ export function bindVector(ctx: Context): KbVectorStore {
     flush: async (ns: string): Promise<boolean> => {
       const service = getService()
       if (service === undefined || !hasBackendMethod('flush')) return false
-      const fn: unknown = Reflect.get(service, 'flush')
-      if (typeof fn !== 'function') return false
+      const flush = service.flush
+      if (typeof flush !== 'function') return false
       const result: unknown = await withTimeout(
-        Promise.resolve(Reflect.apply(fn, service, [ns])),
+        Promise.resolve(flush.call(service, ns)),
         VECTOR_OP_TIMEOUT_MS,
         'vector flush'
       )
@@ -382,10 +462,10 @@ export function bindVector(ctx: Context): KbVectorStore {
     compact: async (ns: string): Promise<boolean> => {
       const service = getService()
       if (service === undefined || !hasBackendMethod('compact')) return false
-      const fn: unknown = Reflect.get(service, 'compact')
-      if (typeof fn !== 'function') return false
+      const compact = service.compact
+      if (typeof compact !== 'function') return false
       const result: unknown = await withTimeout(
-        Promise.resolve(Reflect.apply(fn, service, [ns])),
+        Promise.resolve(compact.call(service, ns)),
         VECTOR_OP_TIMEOUT_MS,
         'vector compact'
       )
@@ -400,21 +480,6 @@ export function normalizePositiveInt(value: unknown, fallback: number): number {
   return Number.isFinite(number) && number >= 1 ? Math.trunc(number) : fallback
 }
 
-function readServiceMethod(service: unknown, name: string): unknown {
-  if (typeof service !== 'object' || service === null) return undefined
-  try {
-    return Reflect.get(service, name)
-  } catch {
-    return undefined
-  }
-}
-
-function callServiceMethod(service: unknown, name: string, args: readonly unknown[]): unknown {
-  const method = readServiceMethod(service, name)
-  if (typeof method !== 'function') throw new Error(`host service method ${name} unavailable`)
-  return Reflect.apply(method, service, args)
-}
-
 const CREDENTIAL_KEY_SCHEMA = Schema.object({ apiKey: Schema.string().role('secret') })
 
 /**
@@ -423,16 +488,17 @@ const CREDENTIAL_KEY_SCHEMA = Schema.object({ apiKey: Schema.string().role('secr
  * `chatluna_config` and patches `chat.model.embed` through `routing`.
  */
 export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedController {
-  const configService = (): unknown => ctx.get('chatluna_config')
-  const routingService = (): unknown => ctx.get('routing')
-  const webuiService = (): unknown => ctx.get('chatluna_webui')
-  const credentialsService = (): unknown => ctx.get('chatluna_credentials')
+  const host: HostContextLike = ctx
+  const configService = (): HostConfigService | undefined => getHostConfig(host)
+  const routingService = (): HostRoutingService | undefined => getHostRouting(host)
+  const webUiService = (): HostWebUiService | undefined => getHostWebUi(host)
+  const credentialsService = (): HostCredentialsService | undefined => getHostCredentials(host)
 
   const readEmbedModel = (): string | null => {
     const routing = routingService()
-    if (typeof routing !== 'object' || routing === null) return null
+    if (routing === undefined) return null
     try {
-      const global: unknown = callServiceMethod(routing, 'rule', ['global'])
+      const global: unknown = routing.rule('global')
       if (!isRecord(global)) return null
       const values = global['values']
       if (!isRecord(values)) return null
@@ -452,16 +518,14 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
   const isAvailable = (): boolean => {
     const config = configService()
     const routing = routingService()
-    if (typeof config !== 'object' || config === null) return false
-    if (typeof routing !== 'object' || routing === null) return false
+    if (config === undefined || routing === undefined) return false
     const configReady =
-      typeof readServiceMethod(config, 'entry') === 'function' &&
-      typeof readServiceMethod(config, 'create') === 'function' &&
-      typeof readServiceMethod(config, 'change') === 'function'
+      typeof config.entry === 'function' &&
+      typeof config.create === 'function' &&
+      typeof config.change === 'function'
     const routingReady =
-      typeof readServiceMethod(routing, 'patch') === 'function' ||
-      (typeof readServiceMethod(routing, 'save') === 'function' &&
-        typeof readServiceMethod(routing, 'rule') === 'function')
+      typeof routing.patch === 'function' ||
+      (typeof routing.save === 'function' && typeof routing.rule === 'function')
     return configReady && routingReady
   }
 
@@ -472,15 +536,14 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
     const key = input.apiKey.trim()
     if (key === '') return { value: 'local-eg2', createdRef: null }
     const credentials = credentialsService()
-    if (typeof credentials === 'object' && credentials !== null) {
+    if (credentials !== undefined) {
       try {
-        const available = readServiceMethod(credentials, 'available')
-        if (available === true && typeof readServiceMethod(credentials, 'rewrite') === 'function') {
-          const rewritten: unknown = callServiceMethod(credentials, 'rewrite', [{
+        if (credentials.available === true && typeof credentials.rewrite === 'function') {
+          const rewritten: unknown = credentials.rewrite({
             schema: CREDENTIAL_KEY_SCHEMA,
             document: { apiKey: '' },
             values: { apiKey: key }
-          }])
+          })
           const field = isRecord(rewritten) ? rewritten['apiKey'] : undefined
           const refId = isRecord(field) ? field['$credential'] : undefined
           if (typeof refId === 'string' && refId !== '') {
@@ -497,10 +560,10 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
   const syncFrameworkEmbed = async (input: KbFrameworkEmbedSyncInput): Promise<KbFrameworkEmbedSyncOutcome> => {
     const config = configService()
     const routing = routingService()
-    if (typeof config !== 'object' || config === null) {
+    if (config === undefined) {
       throw new Error('宿主 chatluna_config 服务不可用')
     }
-    if (typeof routing !== 'object' || routing === null) {
+    if (routing === undefined) {
       throw new Error('宿主 routing 服务不可用')
     }
     const previousEmbedModel = readEmbedModel()
@@ -523,7 +586,7 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
     }
     const existing: unknown = (() => {
       try {
-        return callServiceMethod(config, 'entry', [input.providerId])
+        return config.entry(input.providerId)
       } catch {
         return undefined
       }
@@ -535,22 +598,22 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
     const nextConfig = { ...previousConfig, routes: [route] }
     const rollbackProvider = async (): Promise<void> => {
       if (existed) {
-        await callServiceMethod(config, 'change', [{
+        await config.change({
           id: input.providerId,
           options: { config: previousConfig },
           by: 'kb-eg2',
           reason: 'rollback EG2 provider after @embed patch failure'
-        }])
-      } else if (typeof readServiceMethod(config, 'erase') === 'function') {
-        await callServiceMethod(config, 'erase', [input.providerId, { by: 'kb-eg2' }])
+        })
+      } else if (typeof config.erase === 'function') {
+        await config.erase(input.providerId, { by: 'kb-eg2' })
       }
     }
     const revokeCreatedRef = (): void => {
       if (keyResult.createdRef === null) return
       const credentials = credentialsService()
       try {
-        if (typeof readServiceMethod(credentials, 'revokeReference') === 'function') {
-          callServiceMethod(credentials, 'revokeReference', [keyResult.createdRef])
+        if (credentials !== undefined && typeof credentials.revokeReference === 'function') {
+          credentials.revokeReference(keyResult.createdRef)
         }
       } catch {
         // Best-effort cleanup only; the provider rollback is authoritative.
@@ -558,39 +621,40 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
     }
     try {
       if (existed) {
-        await callServiceMethod(config, 'change', [{
+        await config.change({
           id: input.providerId,
           options: { config: nextConfig },
           by: 'kb-eg2',
           reason: 'register EG2 local embedding provider'
-        }])
+        })
       } else {
-        await callServiceMethod(config, 'create', [{
+        await config.create({
           name: '@chatluna/provider-aisdk',
           id: input.providerId,
           parent: 'models',
           config: nextConfig,
           by: 'kb-eg2'
-        }])
+        })
       }
     } catch (error) {
       revokeCreatedRef()
       throw error
     }
     try {
-      if (typeof readServiceMethod(routing, 'patch') === 'function') {
-        await callServiceMethod(routing, 'patch', [
+      if (typeof routing.patch === 'function') {
+        await routing.patch(
           'global',
           'chat.model',
           { embed: { model: input.modelAddress } },
           { by: 'kb-eg2' }
-        ])
+        )
       } else {
-        const global: unknown = callServiceMethod(routing, 'rule', ['global'])
+        const global: unknown = routing.rule('global')
         const globalRecord = isRecord(global) ? global : {}
         const values = isRecord(globalRecord['values']) ? globalRecord['values'] : {}
         const chatModel = isRecord(values['chat.model']) ? values['chat.model'] : {}
-        await callServiceMethod(routing, 'save', [
+        if (typeof routing.save !== 'function') throw new Error('host service method save unavailable')
+        await routing.save(
           {
             ...globalRecord,
             values: {
@@ -599,7 +663,7 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
             }
           },
           { by: 'kb-eg2' }
-        ])
+        )
       }
     } catch (error) {
       let rollbackError: unknown
@@ -617,13 +681,13 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
         : `（回滚失败：${scrub(rollbackError instanceof Error ? rollbackError.message : String(rollbackError))}）`
       throw new Error(`切换框架 @embed 失败，已回滚提供商配置：${message}${suffix}`)
     }
-    const webui = webuiService()
+    const webui = webUiService()
     try {
-      const refresh = readServiceMethod(webui, 'refresh')
-      if (typeof refresh === 'function') {
-        const refreshed: unknown = Reflect.apply(refresh, webui, ['providers'])
+      const refresh = webui?.refresh
+      if (webui !== undefined && typeof refresh === 'function') {
+        const refreshed: unknown = refresh.call(webui, 'providers')
         if (typeof refreshed === 'object' && refreshed !== null) {
-          const then = Reflect.get(refreshed, 'then')
+          const then = readField(refreshed, 'then')
           if (typeof then === 'function') Promise.resolve(refreshed).catch(() => undefined)
         }
       }
@@ -642,10 +706,8 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
 
 
 export function registerCalendarLayer(ctx: Context, config: { readonly knowledgeBaseId: string; readonly publicKbs: readonly string[]; readonly rules: ScopeConfig['rules'] }, service: KbService): void {
-  const calendar: unknown = ctx.get('calendar')
-  if (typeof calendar !== 'object' || calendar === null) return
-  const registerSource: unknown = Reflect.get(calendar, 'registerSource')
-  if (typeof registerSource !== 'function') return
+  const calendar = getHostCalendar(ctx)
+  if (calendar === undefined) return
 
   const scopeOfActor = async (actor: unknown) => {
     const record = isRecord(actor) ? actor : {}
@@ -718,10 +780,10 @@ export function registerCalendarLayer(ctx: Context, config: { readonly knowledge
   }
 
   try {
-    const dispose: unknown = Reflect.apply(registerSource, calendar, [provider])
+    const dispose: unknown = calendar.registerSource(provider)
     if (typeof dispose === 'function') {
       ctx.effect(() => () => {
-        Reflect.apply(dispose, undefined, [])
+        dispose()
       })
     }
   } catch (error) {

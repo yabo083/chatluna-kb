@@ -3,7 +3,7 @@
  *
  * Tables are created immediately on startup (zero idle cost); lexical indexing is
  * immediate while vectorization follows runtime settings thresholds persisted in
- * `kb_settings`. Host runtime adapters live in `src/adapters/chatluna-runtime.ts`.
+ * `kb_settings`. Host runtime adapters live in `src/http/chatluna-runtime.ts`.
  */
 
 import { join, resolve } from 'node:path'

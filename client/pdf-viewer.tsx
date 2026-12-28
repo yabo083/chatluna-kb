@@ -1,6 +1,13 @@
 /** Original PDF reader, view switch, and vision re-parse tracking for document details. */
 import * as React from 'react'
-import { Button } from '@chatluna/ui-kit'
+import {
+  Alert,
+  AlertDescription,
+  Button,
+  Progress,
+  ToggleGroup,
+  ToggleGroupItem
+} from '@chatluna/ui-kit'
 import { toast, useTranslate } from '@chatluna/ui-client/client'
 import {
   IconAlertTriangle,
@@ -125,52 +132,51 @@ export function PdfViewToggle({
 }) {
   const t = useTranslate('kb')
   return (
-    <div className="kb-view-toggle kb-pdf-view-toggle" role="group" aria-label={t('pdf.viewToggle')}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="kb-view-toggle-btn"
-        aria-pressed={view === 'original'}
+    <ToggleGroup
+      className="kb-view-toggle kb-pdf-view-toggle"
+      aria-label={t('pdf.viewToggle')}
+      size="sm"
+      spacing={0}
+      variant="outline"
+      wrap
+      value={[view]}
+      disabled={disabled}
+      onValueChange={(next) => {
+        const picked = next[0]
+        if (picked === 'original' || picked === 'parsed') onChange(picked)
+        else if (picked === 'chunks' && devMode) onChange(picked)
+      }}
+    >
+      <ToggleGroupItem
+        value="original"
         aria-label={t('pdf.originalView')}
         title={t('pdf.originalView')}
         disabled={disabled}
-        onClick={() => onChange('original')}
       >
         <IconFileTypePdf size={15} aria-hidden="true" />
         <span className="kb-view-toggle-label">{t('pdf.originalView')}</span>
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="kb-view-toggle-btn"
-        aria-pressed={view === 'parsed'}
+      </ToggleGroupItem>
+      <ToggleGroupItem
+        value="parsed"
         aria-label={t('pdf.parsedView')}
         title={t('pdf.parsedView')}
         disabled={disabled}
-        onClick={() => onChange('parsed')}
       >
         <IconBook size={15} aria-hidden="true" />
         <span className="kb-view-toggle-label">{t('pdf.parsedView')}</span>
-      </Button>
+      </ToggleGroupItem>
       {devMode && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="kb-view-toggle-btn"
-          aria-pressed={view === 'chunks'}
+        <ToggleGroupItem
+          value="chunks"
           aria-label={t('pdf.chunksView')}
           title={t('pdf.chunksView')}
           disabled={disabled}
-          onClick={() => onChange('chunks')}
         >
           <IconList size={15} aria-hidden="true" />
           <span className="kb-view-toggle-label">{t('pdf.chunksView')}</span>
-        </Button>
+        </ToggleGroupItem>
       )}
-    </div>
+    </ToggleGroup>
   )
 }
 
@@ -197,20 +203,21 @@ export function PdfStatusNotice({
 }) {
   const t = useTranslate('kb')
   return (
-    <div
+    <Alert
+      variant={tone === 'error' ? 'destructive' : 'default'}
       className="kb-pdf-status"
       data-tone={tone}
       role={tone === 'error' ? 'alert' : 'status'}
       aria-live={tone === 'error' ? 'assertive' : 'polite'}
     >
-      <div className="kb-pdf-status-line">
-        {tone === 'success' ? (
-          <IconCircleCheck size={14} aria-hidden="true" />
-        ) : tone === 'error' ? (
-          <IconAlertTriangle size={14} aria-hidden="true" />
-        ) : (
-          <IconInfoCircle size={14} aria-hidden="true" />
-        )}
+      {tone === 'success' ? (
+        <IconCircleCheck size={14} aria-hidden="true" />
+      ) : tone === 'error' ? (
+        <IconAlertTriangle size={14} aria-hidden="true" />
+      ) : (
+        <IconInfoCircle size={14} aria-hidden="true" />
+      )}
+      <AlertDescription className="kb-pdf-status-line">
         <span className="kb-pdf-status-text">{message}</span>
         <Button
           type="button"
@@ -222,8 +229,8 @@ export function PdfStatusNotice({
         >
           <IconX size={14} aria-hidden="true" />
         </Button>
-      </div>
-    </div>
+      </AlertDescription>
+    </Alert>
   )
 }
 
@@ -445,39 +452,33 @@ export function PdfVisionStatusBar({ controller }: { controller: VisionReparseCo
     (job.status === 'queued' || job.status === 'running')
 
   return (
-    <div className="kb-pdf-status" data-tone="info" role="status" aria-live="polite">
-      <div className="kb-pdf-status-line">
-        <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
-        <span className="kb-pdf-status-text">
-          {statusLabel}
-          {detailParts.length > 0 ? ` · ${detailParts.join(' · ')}` : ''}
-        </span>
-        {canCancel && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={controller.cancelling}
-            onClick={controller.cancel}
-          >
-            {controller.cancelling ? t('jobs.cancelling') : t('actions.cancel')}
-          </Button>
-        )}
-      </div>
-      <div
-        className="kb-pdf-progress"
-        role="progressbar"
-        aria-label={t('pdf.visionReparse')}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent === null ? undefined : percent}
-      >
-        {percent === null ? (
-          <span className="kb-pdf-progress-bar kb-pdf-progress-bar--indeterminate" />
-        ) : (
-          <span className="kb-pdf-progress-bar" style={{ width: `${percent}%` }} />
-        )}
-      </div>
-    </div>
+    <Alert className="kb-pdf-status" data-tone="info" role="status" aria-live="polite">
+      <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
+      <AlertDescription className="kb-pdf-status-content">
+        <div className="kb-pdf-status-line">
+          <span className="kb-pdf-status-text">
+            {statusLabel}
+            {detailParts.length > 0 ? ` · ${detailParts.join(' · ')}` : ''}
+          </span>
+          {canCancel && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={controller.cancelling}
+              onClick={controller.cancel}
+            >
+              {controller.cancelling ? t('jobs.cancelling') : t('actions.cancel')}
+            </Button>
+          )}
+        </div>
+        <Progress
+          className="kb-pdf-progress"
+          value={percent}
+          max={100}
+          aria-label={t('pdf.visionReparse')}
+        />
+      </AlertDescription>
+    </Alert>
   )
 }

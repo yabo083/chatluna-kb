@@ -3,7 +3,16 @@ import {
   Alert,
   AlertDescription,
   Badge,
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
   Button,
+  Card,
+  CardContent,
+  CardHeader,
   Empty,
   EmptyContent,
   EmptyDescription,
@@ -11,7 +20,10 @@ import {
   EmptyTitle,
   Input,
   ScrollArea,
+  Separator,
   Textarea,
+  ToggleGroup,
+  ToggleGroupItem,
   Tooltip,
   TooltipContent,
   TooltipTrigger
@@ -425,8 +437,13 @@ function ChunkCard({
 }) {
   const t = useTranslate('kb')
   return (
-    <article className="kb-chunk" id={`kb-chunk-${docId}-${chunk.chunk_index}`}>
-      <header className="kb-chunk-head">
+    <Card
+      size="sm"
+      className="kb-chunk"
+      id={`kb-chunk-${docId}-${chunk.chunk_index}`}
+      data-chunk-index={chunk.chunk_index}
+    >
+      <CardHeader className="kb-chunk-head">
         <Badge variant="outline" className="kb-num">
           #{chunk.chunk_index}
         </Badge>
@@ -434,26 +451,31 @@ function ChunkCard({
           {chunk.heading_path === '' ? t('viewer.chunks') : chunk.heading_path}
         </span>
         {chunk.page_no !== null && (
-          <span>{t('viewer.pages', { count: chunk.page_no })}</span>
+          <Badge variant="outline" className="kb-num">
+            {t('viewer.pages', { count: chunk.page_no })}
+          </Badge>
         )}
-        <span className="kb-num">{t('doclist.chars', { count: chunk.char_count })}</span>
-      </header>
-      {chunk.context_prefix !== '' && (
-        <div className="kb-chunk-prefix">
-          {t('viewer.context')}: {chunk.context_prefix}
-        </div>
-      )}
-      <ChunkContent
-        text={chunk.content}
-        kbId={kbId}
-        docIndex={docIndex}
-        assetAlt={assetAlt}
-        assetSize={assetSize}
-        assetInfo={assetInfo}
-        markdown={markdown}
-        onOpenDoc={onOpenDoc}
-      />
-    </article>
+        <span className="kb-num kb-chunk-chars">{t('doclist.chars', { count: chunk.char_count })}</span>
+      </CardHeader>
+      <Separator />
+      <CardContent className="kb-chunk-body">
+        {chunk.context_prefix !== '' && (
+          <div className="kb-chunk-prefix">
+            {t('viewer.context')}: {chunk.context_prefix}
+          </div>
+        )}
+        <ChunkContent
+          text={chunk.content}
+          kbId={kbId}
+          docIndex={docIndex}
+          assetAlt={assetAlt}
+          assetSize={assetSize}
+          assetInfo={assetInfo}
+          markdown={markdown}
+          onOpenDoc={onOpenDoc}
+        />
+      </CardContent>
+    </Card>
   )
 }
 
@@ -1206,7 +1228,7 @@ export function DocViewer({
   const facts: React.ReactNode[] = []
   if (kind !== undefined) {
     facts.push(
-      <Badge variant="outline" className="kb-reader-kind">
+      <Badge variant="outline">
         {t(`kind.${kind}`)}
       </Badge>
     )
@@ -1221,32 +1243,34 @@ export function DocViewer({
   }
   if (folderPath !== '') {
     facts.push(
-      <span className="kb-fact kb-reader-folder" title={folderPath}>
+      <Breadcrumb className="kb-fact kb-reader-folder" title={folderPath}>
         <IconFolder size={12} aria-hidden="true" className="kb-reader-folder-icon" />
-        <span className="kb-reader-folder-crumbs">
-          {folderCrumbs.map((crumb, index) => (
-            <React.Fragment key={crumb.path}>
-              {index > 0 && (
-                <span className="kb-reader-folder-sep" aria-hidden="true">
-                  /
-                </span>
-              )}
-              {onOpenFolder === undefined ? (
-                <span className="kb-reader-folder-text">{crumb.name}</span>
-              ) : (
-                <button
-                  type="button"
-                  className="kb-reader-folder-crumb"
-                  title={crumb.path}
-                  onClick={() => onOpenFolder(crumb.path)}
-                >
-                  {crumb.name}
-                </button>
-              )}
-            </React.Fragment>
-          ))}
-        </span>
-      </span>
+        <BreadcrumbList className="kb-reader-folder-crumbs">
+          {folderCrumbs.map((crumb, index) => {
+            const last = index === folderCrumbs.length - 1
+            return (
+              <React.Fragment key={crumb.path}>
+                <BreadcrumbItem>
+                  {last ? (
+                    <BreadcrumbPage className="kb-reader-folder-text">{crumb.name}</BreadcrumbPage>
+                  ) : onOpenFolder === undefined ? (
+                    <span className="kb-reader-folder-text">{crumb.name}</span>
+                  ) : (
+                    <BreadcrumbLink
+                      className="kb-reader-folder-crumb"
+                      title={crumb.path}
+                      render={<button type="button" onClick={() => onOpenFolder(crumb.path)} />}
+                    >
+                      {crumb.name}
+                    </BreadcrumbLink>
+                  )}
+                </BreadcrumbItem>
+                {!last && <BreadcrumbSeparator className="kb-reader-folder-sep" />}
+              </React.Fragment>
+            )
+          })}
+        </BreadcrumbList>
+      </Breadcrumb>
     )
   }
   if (byteSize !== undefined && byteSize > 0) {
@@ -1390,32 +1414,36 @@ export function DocViewer({
               </>
             )}
             {devMode && !isMultimodalDocument && !isPdfDocument && !editing && (
-              <div className="kb-view-toggle" role="group" aria-label={t('viewer.viewToggle')}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="kb-view-toggle-btn"
-                  aria-pressed={!chunkView}
+              <ToggleGroup
+                className="kb-view-toggle"
+                aria-label={t('viewer.viewToggle')}
+                size="sm"
+                spacing={0}
+                variant="outline"
+                value={[chunkView ? 'chunks' : 'reading']}
+                onValueChange={(next) => {
+                  const picked = next[0]
+                  if (picked === 'reading') setChunkView(false)
+                  else if (picked === 'chunks') setChunkView(true)
+                }}
+              >
+                <ToggleGroupItem
+                  value="reading"
                   aria-label={t('viewer.readingView')}
                   disabled={saving}
-                  onClick={() => setChunkView(false)}
                 >
                   <IconBook size={15} aria-hidden="true" />
                   <span className="kb-view-toggle-label">{t('viewer.readingView')}</span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="kb-view-toggle-btn"
-                  aria-pressed={chunkView}
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value="chunks"
                   aria-label={t('viewer.chunkView')}
                   disabled={saving}
-                  onClick={() => setChunkView(true)}
                 >
                   <IconList size={15} aria-hidden="true" />
                   <span className="kb-view-toggle-label">{t('viewer.chunkView')}</span>
-                </Button>
-              </div>
+                </ToggleGroupItem>
+              </ToggleGroup>
             )}
             {canEditKind && !editing && (
               <Tooltip>
@@ -1632,24 +1660,26 @@ export function DocViewer({
           <div className="kb-reader-body">
             <ScrollArea className="kb-reader-scroll">
               {isPdfDocument && !editing && pdfNotice !== undefined && (
-                <div className="kb-pdf-notice" role="status">
+                <Alert className="kb-pdf-notice" data-tone="warning" role="status">
                   <IconAlertTriangle size={15} aria-hidden="true" className="kb-pdf-notice-icon" />
-                  <span className="kb-pdf-notice-text">{pdfNotice}</span>
-                  <div className="kb-pdf-notice-actions">
-                    <Button type="button" variant="outline" size="sm" onClick={retryOriginalPdf}>
-                      {t('pdf.retryOriginal')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={downloadingPdf || pdfBlob.loading}
-                      onClick={downloadOriginalPdf}
-                    >
-                      {downloadingPdf ? t('pdf.downloading') : t('pdf.download')}
-                    </Button>
-                  </div>
-                </div>
+                  <AlertDescription className="kb-pdf-notice-body">
+                    <span className="kb-pdf-notice-text">{pdfNotice}</span>
+                    <div className="kb-pdf-notice-actions">
+                      <Button type="button" variant="outline" size="sm" onClick={retryOriginalPdf}>
+                        {t('pdf.retryOriginal')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={downloadingPdf || pdfBlob.loading}
+                        onClick={downloadOriginalPdf}
+                      >
+                        {downloadingPdf ? t('pdf.downloading') : t('pdf.download')}
+                      </Button>
+                    </div>
+                  </AlertDescription>
+                </Alert>
               )}
               {!editing && detail.assets.length > 0 && (
                 <InlineAssetsPanel kbId={kbId} assets={detail.assets} onRefresh={onMutated} />

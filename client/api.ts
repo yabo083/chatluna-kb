@@ -31,7 +31,6 @@ import type {
   KbJobStatus,
   KbJobView,
   KbMetricsView,
-  KbMultimodalSearchRequest,
   KbOverviewView,
   KbProbeResult,
   KbReparseResultView,
@@ -294,22 +293,6 @@ export function probeKb(params: {
     })}`,
     params.signal === undefined ? {} : { signal: params.signal }
   )
-}
-
-export function searchKbMultimodal(
-  kbId: string,
-  params: { query?: string; image?: string; audio?: string; signal?: AbortSignal } = {}
-): Promise<KbSearchResultView> {
-  const body: KbMultimodalSearchRequest = { kbId }
-  const query = params.query?.trim() ?? ''
-  if (query !== '') body.query = query
-  if (params.image !== undefined) body.image = params.image
-  if (params.audio !== undefined) body.audio = params.audio
-  return request<KbSearchResultView>('/api/kb/search/multimodal', {
-    method: 'POST',
-    body,
-    ...(params.signal === undefined ? {} : { signal: params.signal })
-  })
 }
 
 export function ingestTextKb(payload: KbIngestTextRequest): Promise<KbIngestResultView> {

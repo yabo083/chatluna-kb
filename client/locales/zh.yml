@@ -557,10 +557,6 @@ settings.eg2.state.offline: 离线
 settings.eg2.state.unknown: 未知
 settings.eg2.latencyMs: '{value} ms'
 settings.eg2.checkedAt: 最近探测
-settings.eg2.pending.active: 活跃
-settings.eg2.pending.queued: 排队
-settings.eg2.pending.pendingDocs: 待处理文档
-settings.eg2.pending.recoverQueued: 恢复排队
 settings.eg2.apiKeyState: API Key
 settings.eg2.confirmTitle: 确认启用 EG2 多模态能力
 settings.eg2.confirmBody: '启用后，已有知识库需在开发者模式中更新模型并重建向量索引，否则仍会使用旧向量。确认继续？'
@@ -611,6 +607,7 @@ settings.eg2.singleNodeShort: 单节点
 settings.eg2.nodeAShort: Node A · 文本
 settings.eg2.nodeBShort: Node B · 多模态
 settings.eg2.connectionTitle: 节点与连接配置
+settings.eg2.topologyPendingSave: 拓扑已更改，保存后生效
 settings.eg2.refreshStatus: 刷新状态
 settings.eg2.advancedSummary: 阈值、槽位与降级策略
 settings.advanced: 高级参数
@@ -666,60 +663,10 @@ settings.kbStatus.incompatibleHint: '点击「更新模型并重建向量」会�
 settings.kbStatus.rebuild: 重建向量
 settings.kbStatus.rebuildWithFix: 更新模型并重建向量
 settings.kbStatus.rebuilding: 重建中…
-multimodalSearch.open: 多模态搜索
-multimodalSearch.title: 多模态搜索
-multimodalSearch.clear: 清空
-multimodalSearch.close: 关闭并返回文档列表
-multimodalSearch.modeLabel: 搜索方式
-multimodalSearch.mode.text: 文字
-multimodalSearch.mode.image: 图片
-multimodalSearch.mode.audio: 音频
-multimodalSearch.queryLabel: 搜索文字
-multimodalSearch.queryOptionalLabel: 补充描述（可选）
-multimodalSearch.placeholder.text: 输入关键词，例如：猫在窗台上晒太阳…
-multimodalSearch.placeholder.image: 描述想找的图片（可选）
-multimodalSearch.placeholder.audio: 描述想找的声音或内容（可选）
-multimodalSearch.imageFile: 选择图片
-multimodalSearch.audioFile: 选择音频
-multimodalSearch.imageFileHint: 支持 PNG/JPG/JPEG/WEBP/GIF，大小不超过 5 MB。
-multimodalSearch.audioFileHint: 支持 WAV/MP3/OGG/OPUS/MP4/M4A/FLAC/WEBM/AAC，大小不超过 10 MB。
-multimodalSearch.selectedFile: '已选择：{name}（{size}）'
-multimodalSearch.queryRequired: 请输入搜索文字
-multimodalSearch.fileRequired: 请选择要搜索的文件
-multimodalSearch.invalidFileType: 文件类型不受支持：图片支持 PNG/JPG/JPEG/WEBP/GIF，音频支持 WAV/MP3/OGG/OPUS/MP4/M4A/FLAC/WEBM/AAC
-multimodalSearch.emptyFile: 文件内容为空，请重新选择
-multimodalSearch.fileTooLarge: '文件过大，请控制在 {limit} MB 以内'
-multimodalSearch.readFailed: 读取文件失败，请重新选择
-multimodalSearch.reading: 读取文件…
-multimodalSearch.searching: 搜索中…
-multimodalSearch.submit: 搜索
-multimodalSearch.failed: '搜索失败：{message}'
-multimodalSearch.hint: 选择文字、图片或音频模式后开始搜索；结果可直接打开文档。
-multimodalSearch.empty: 未找到匹配的文档
-multimodalSearch.emptyHint: 换一种描述、图片或音频再试。
-multimodalSearch.thumbFailed: 缩略图加载失败
-multimodalSearch.audioUnavailable: 音频原文件不可用
 multimodalSearch.matchSource.lexical: 关键词
 multimodalSearch.matchSource.vector: 向量
 multimodalSearch.matchSource.hybrid: 混合
 multimodalSearch.matchSource.multimodal_vector: 多模态向量
-multimodalSearch.needsTranscribe: 待精读
-multimodalSearch.confidence.high: 高
-multimodalSearch.confidence.medium: 中
-multimodalSearch.confidence.low: 低
-multimodalSearch.confidenceLabel: 匹配置信度
-multimodalSearch.confidencePercent: '{percent}%'
-multimodalSearch.transcribe: 精读
-multimodalSearch.transcribeHint: 转写或识别该文档并加入文本索引
-multimodalSearch.transcribing: 加入转写中…
-multimodalSearch.transcribeQueued: 已加入队列
-multimodalSearch.transcribeFailed: 转写失败
-multimodalSearch.transcribeError: '精读失败：{message}'
-multimodalSearch.warning.nodeOffline: 多模态节点当前离线，已自动降级为文本检索；结果可能不完整。
-multimodalSearch.warning.visionFailed: 查询媒体识别失败，已尝试降级为文本检索。
-multimodalSearch.warning.unsupported: 当前知识库或配置不支持多模态检索，请检查 EG2 开关与索引。
-multimodalSearch.warning.textFallback: 多模态检索已降级为文本检索。
-multimodalSearch.warning.degraded: 向量检索已降级，当前结果仅包含可用的检索通道。
 onboarding.title: 接入 EG2 全模态向量引擎
 onboarding.description: 三步完成本地向量服务的安装、连通校验与启用；保存前不会修改任何设置。
 onboarding.stepsLabel: 接入步骤

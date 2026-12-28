@@ -5,17 +5,28 @@ import {
   AlertTitle,
   Badge,
   Button,
+  Card,
+  CardAction,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Empty,
-  EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
+  Progress,
+  RadioGroup,
+  RadioGroupItem,
+  Separator,
   Switch
 } from '@chatluna/ui-kit'
 import { toast, useTranslate } from '@chatluna/ui-client/client'
 import { IconCheck, IconChevronDown, IconChevronRight, IconLoader2, IconRefresh } from '@tabler/icons-react'
 import { fetchKbJobs, fetchKbMetrics, rebuildKbVectors, updateKb } from './api.ts'
-import { COLORWAYS } from './colorways.ts'
+import { COLORWAYS, parseColorway } from './colorways.ts'
 import type { ColorwayId } from './colorways.ts'
 import { formatBytes, formatInt, formatTime } from './format.ts'
 import { friendlyErrorMessage, friendlyTextOr } from './friendly-error.ts'
@@ -61,41 +72,47 @@ function ColorwayCard({
 }) {
   const t = useTranslate('kb')
   return (
-    <section className="kb-engine-card kb-settings-card">
-      <div className="kb-engine-card-head">
-        <h2 className="kb-engine-card-title">{t('settings.appearanceTitle')}</h2>
-      </div>
+    <Card className="kb-engine-card kb-settings-card">
+      <CardHeader className="kb-engine-card-head">
+        <CardTitle className="kb-engine-card-title" role="heading" aria-level={2}>
+          {t('settings.appearanceTitle')}
+        </CardTitle>
+      </CardHeader>
       <div className="kb-colorway-head">
         <h3 className="kb-settings-dev-title">{t('settings.colorway')}</h3>
         <p className="kb-settings-dev-hint">{t('settings.colorwayHint')}</p>
       </div>
-      <div className="kb-colorway-grid" role="radiogroup" aria-label={t('settings.colorway')}>
+      <RadioGroup
+        className="kb-colorway-grid"
+        value={colorway}
+        onValueChange={(value) => onColorwayChange(parseColorway(value))}
+        aria-label={t('settings.colorway')}
+      >
         {COLORWAYS.map((preset) => {
           const selected = preset.id === colorway
           return (
-            <button
+            <label
               key={preset.id}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              data-kb-colorway={preset.id}
               className="kb-colorway-option"
-              onClick={() => onColorwayChange(preset.id)}
+              data-kb-colorway={preset.id}
             >
-              <span className="kb-colorway-swatch" aria-hidden="true">
-                <span className="kb-colorway-dot kb-colorway-dot--link" />
-                <span className="kb-colorway-dot kb-colorway-dot--tag-1" />
-                <span className="kb-colorway-dot kb-colorway-dot--tag-2" />
-                <span className="kb-colorway-dot kb-colorway-dot--tag-3" />
+              <RadioGroupItem value={preset.id} aria-label={t(preset.labelKey)} />
+              <span className="kb-colorway-name">
+                <span className="kb-colorway-swatch" aria-hidden="true">
+                  <span className="kb-colorway-dot kb-colorway-dot--link" />
+                  <span className="kb-colorway-dot kb-colorway-dot--tag-1" />
+                  <span className="kb-colorway-dot kb-colorway-dot--tag-2" />
+                  <span className="kb-colorway-dot kb-colorway-dot--tag-3" />
+                </span>
+                <span>{t(preset.labelKey)}</span>
+                {selected && <IconCheck size={14} className="kb-colorway-check" aria-hidden="true" />}
               </span>
-              <span className="kb-colorway-name">{t(preset.labelKey)}</span>
-              {selected && <IconCheck size={14} className="kb-colorway-check" aria-hidden="true" />}
-            </button>
+            </label>
           )
         })}
-      </div>
+      </RadioGroup>
       <p className="kb-engine-hint">{t('settings.appearanceImmediate')}</p>
-    </section>
+    </Card>
   )
 }
 
@@ -132,18 +149,29 @@ function eg2OnlineLabel(online: boolean | null, t: Translate): string {
 
 function QueueCard({ title, facts }: { title: string; facts: readonly QueueFact[] }) {
   return (
-    <div className="kb-metrics-queue">
-      <h4 className="kb-metrics-queue-title">{title}</h4>
-      <dl className="kb-metrics-queue-facts">
-        {facts.map((fact) => (
-          <div key={fact.label}>
-            <dt>{fact.label}</dt>
-            <dd className="kb-num">{formatInt(fact.value)}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
+    <Card className="kb-metrics-queue" size="sm">
+      <CardHeader>
+        <CardTitle className="kb-metrics-queue-title" role="heading" aria-level={4}>
+          {title}
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <dl className="kb-metrics-queue-facts">
+          {facts.map((fact) => (
+            <div key={fact.label}>
+              <dt>{fact.label}</dt>
+              <dd className="kb-num">{formatInt(fact.value)}</dd>
+            </div>
+          ))}
+        </dl>
+      </CardContent>
+    </Card>
   )
+}
+
+function ratioPercent(value: number, max: number): number | null {
+  if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return null
+  return Math.max(0, Math.min(100, (value / max) * 100))
 }
 
 function DiagnosticRow({ label, value }: { label: string; value: React.ReactNode }) {
@@ -387,18 +415,22 @@ function DeveloperDiagnosticsCard({
   const vectorBackend = metrics?.vectorEngine?.backend ?? engine?.vectorBackend ?? null
 
   return (
-    <section className="kb-engine-card kb-settings-card kb-metrics-card">
-      <div className="kb-engine-card-head">
-        <h2 className="kb-engine-card-title">{t('settings.diagnosticsTitle')}</h2>
-        <Button type="button" variant="outline" size="sm" onClick={refreshAll}>
-          {loading ? (
-            <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
-          ) : (
-            <IconRefresh size={14} aria-hidden="true" />
-          )}
-          <span>{loading ? t('metrics.refreshing') : t('actions.refresh')}</span>
-        </Button>
-      </div>
+    <Card className="kb-engine-card kb-settings-card kb-metrics-card">
+      <CardHeader className="kb-engine-card-head">
+        <CardTitle className="kb-engine-card-title" role="heading" aria-level={2}>
+          {t('settings.diagnosticsTitle')}
+        </CardTitle>
+        <CardAction>
+          <Button type="button" variant="outline" size="sm" onClick={refreshAll}>
+            {loading ? (
+              <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
+            ) : (
+              <IconRefresh size={14} aria-hidden="true" />
+            )}
+            <span>{loading ? t('metrics.refreshing') : t('actions.refresh')}</span>
+          </Button>
+        </CardAction>
+      </CardHeader>
 
       {loading &&
         engine === undefined &&
@@ -516,29 +548,37 @@ function DeveloperDiagnosticsCard({
           )}
 
           {rerankerAlert && snapshot !== undefined && (
-            <div className="kb-diag-rerank-alert" role="status">
-              <span className="kb-metrics-section-title">{t('metrics.section.reranker')}</span>
-              <span className="kb-diag-rerank-facts kb-num">
-                {t('metrics.reranker.failures')} {formatInt(snapshot.failures)}
-                {' · '}
-                {t('metrics.reranker.backoffLevel')} {formatInt(snapshot.backoffLevel)}
-                {' · '}
-                {t('metrics.reranker.inFlight')} {formatInt(snapshot.inFlight)}
-                {snapshot.probeInFlight ? ` (${t('metrics.reranker.probeInFlight')})` : ''}
-                {snapshot.openedUntil > 0
-                  ? ` · ${t('metrics.reranker.openedUntil')} ${formatTime(snapshot.openedUntil)}`
-                  : ''}
-                {rerankerLastReason !== undefined ? ` · ${rerankerLastReason}` : ''}
-              </span>
-            </div>
+            <Card className="kb-diag-rerank-alert" size="sm" role="status">
+              <CardHeader>
+                <CardTitle className="kb-metrics-section-title" role="heading" aria-level={3}>
+                  {t('metrics.section.reranker')}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <span className="kb-diag-rerank-facts kb-num">
+                  {t('metrics.reranker.failures')} {formatInt(snapshot.failures)}
+                  {' · '}
+                  {t('metrics.reranker.backoffLevel')} {formatInt(snapshot.backoffLevel)}
+                  {' · '}
+                  {t('metrics.reranker.inFlight')} {formatInt(snapshot.inFlight)}
+                  {snapshot.probeInFlight ? ` (${t('metrics.reranker.probeInFlight')})` : ''}
+                  {snapshot.openedUntil > 0
+                    ? ` · ${t('metrics.reranker.openedUntil')} ${formatTime(snapshot.openedUntil)}`
+                    : ''}
+                  {rerankerLastReason !== undefined ? ` · ${rerankerLastReason}` : ''}
+                </span>
+              </CardContent>
+            </Card>
           )}
         </div>
       )}
 
       {metrics !== undefined && metrics.eg2.enabled && (
-        <div className="kb-engine-section">
-          <div className="kb-diag-subhead">
-            <h3 className="kb-metrics-section-title">{t('metrics.section.eg2')}</h3>
+        <Card size="sm">
+          <CardHeader className="kb-diag-subhead">
+            <CardTitle className="kb-metrics-section-title" role="heading" aria-level={3}>
+              {t('metrics.section.eg2')}
+            </CardTitle>
             <Badge variant="outline">
               {t(
                 metrics.eg2.topology === 'single'
@@ -546,8 +586,8 @@ function DeveloperDiagnosticsCard({
                   : 'settings.topology.dualShort'
               )}
             </Badge>
-          </div>
-          <div className="kb-engine-rows">
+          </CardHeader>
+          <CardContent className="kb-engine-rows">
             {metrics.eg2.topology === 'single' ? (
               <DiagnosticRow
                 label={t('metrics.eg2.singleNode')}
@@ -608,8 +648,8 @@ function DeveloperDiagnosticsCard({
                 />
               </>
             )}
-          </div>
-        </div>
+          </CardContent>
+        </Card>
       )}
 
       <div className="kb-engine-section">
@@ -628,7 +668,6 @@ function DeveloperDiagnosticsCard({
               <EmptyTitle>{t('list.emptyTitle')}</EmptyTitle>
               <EmptyDescription>{t('list.emptyHint')}</EmptyDescription>
             </EmptyHeader>
-            <EmptyContent />
           </Empty>
         )}
 
@@ -658,19 +697,25 @@ function DeveloperDiagnosticsCard({
                     : (ns?.mode ?? '—')
 
               return (
-                <div
+                <Card
                   key={kb.kbId}
                   className="kb-kb-status-row"
                   data-compatible={compatible ? 'true' : 'false'}
+                  size="sm"
                 >
-                  <div className="kb-kb-status-head">
-                    <span className="kb-kb-status-name" title={kb.name}>
+                  <CardHeader className="kb-kb-status-head">
+                    <CardTitle className="kb-kb-status-name" title={kb.name}>
                       {kb.name}
-                    </span>
-                    <span className="kb-kb-status-badge" data-tone={badgeTone} role="status">
+                    </CardTitle>
+                    <Badge
+                      variant={compatible ? 'secondary' : 'outline'}
+                      className="kb-kb-status-badge"
+                      data-tone={badgeTone}
+                      role="status"
+                    >
                       <span className="kb-status-dot" data-tone={badgeTone} aria-hidden="true" />
                       <span>{compatible ? compatibleLabel : t('settings.kbStatus.incompatible')}</span>
-                    </span>
+                    </Badge>
                     {ns !== undefined && (
                       <Badge variant={hasDrift ? 'destructive' : vecUnindexed ? 'outline' : 'secondary'}>
                         {hasDrift
@@ -719,8 +764,9 @@ function DeveloperDiagnosticsCard({
                         </span>
                       </Button>
                     </div>
-                  </div>
-                  <div className="kb-kb-status-meta kb-num">
+                  </CardHeader>
+                  <Separator />
+                  <CardContent className="kb-kb-status-meta kb-num">
                     <span>
                       {ns !== undefined
                         ? t('metrics.kbUnifiedFacts', {
@@ -740,7 +786,7 @@ function DeveloperDiagnosticsCard({
                       <code>{kb.embeddingModel === '' ? t('engine.unset') : kb.embeddingModel}</code>
                       {kb.embeddingDim > 0 && ` · ${t('engine.kpi.dimValue', { dim: kb.embeddingDim })}`}
                     </span>
-                  </div>
+                  </CardContent>
                   {!compatible && expected !== '' && (
                     <p className="kb-engine-hint">
                       {t('settings.kbStatus.incompatibleHint', { expected })}
@@ -755,7 +801,7 @@ function DeveloperDiagnosticsCard({
                       onDismiss={() => jobTracker.dismiss(kb.kbId)}
                     />
                   )}
-                </div>
+                </Card>
               )
             })}
           </div>
@@ -763,7 +809,11 @@ function DeveloperDiagnosticsCard({
       </div>
 
       {metrics !== undefined && (
-        <div className="kb-engine-section">
+        <Collapsible
+          className="kb-engine-section"
+          open={queuesBusy || showQueues}
+          onOpenChange={(next) => setShowQueues(next)}
+        >
           <div className="kb-diag-subhead">
             <div className="kb-diag-inline-row">
               <h3 className="kb-metrics-section-title">{t('metrics.section.queues')}</h3>
@@ -776,89 +826,99 @@ function DeveloperDiagnosticsCard({
               )}
             </div>
             {!queuesBusy && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-expanded={showQueues}
-                onClick={() => setShowQueues((value) => !value)}
-              >
+              <CollapsibleTrigger render={<Button type="button" variant="ghost" size="sm" />}>
                 {showQueues ? (
                   <IconChevronDown size={14} aria-hidden="true" />
                 ) : (
                   <IconChevronRight size={14} aria-hidden="true" />
                 )}
                 <span>{showQueues ? t('metrics.queues.collapse') : t('metrics.queues.expand')}</span>
-              </Button>
+              </CollapsibleTrigger>
             )}
           </div>
-          {(queuesBusy || showQueues) && (
-            <div className="kb-metrics-queues">
-              {queueCards.map((card) => (
-                <QueueCard key={card.key} title={card.title} facts={card.facts} />
-              ))}
-            </div>
-          )}
-        </div>
+          <CollapsibleContent className="kb-metrics-queues">
+            {queueCards.map((card) => (
+              <QueueCard key={card.key} title={card.title} facts={card.facts} />
+            ))}
+          </CollapsibleContent>
+        </Collapsible>
       )}
 
       {showBm25Section && metrics !== undefined && (
-        <div className="kb-engine-section">
-          <h3 className="kb-metrics-section-title">{t('metrics.section.bm25')}</h3>
-          <dl className="kb-metrics-facts">
-            <div>
-              <dt>{t('metrics.bm25.cached')}</dt>
-              <dd className="kb-num">
-                {t('metrics.bm25.cachedValue', {
-                  cached: formatInt(metrics.bm25Cache.cachedKbs),
-                  max: formatInt(metrics.bm25Cache.maxCachedKbs)
-                })}
-              </dd>
-            </div>
-            <div>
-              <dt>{t('metrics.bm25.chunks')}</dt>
-              <dd className="kb-num">
-                {t('metrics.bm25.chunksValue', {
-                  chunks: formatInt(metrics.bm25Cache.totalChunks),
-                  max: formatInt(metrics.bm25Cache.maxTotalChunks)
-                })}
-              </dd>
-            </div>
-            <div>
-              <dt>{t('metrics.bm25.hits')}</dt>
-              <dd className="kb-num">{formatInt(metrics.bm25Cache.hits)}</dd>
-            </div>
-            <div>
-              <dt>{t('metrics.bm25.misses')}</dt>
-              <dd className="kb-num">{formatInt(metrics.bm25Cache.misses)}</dd>
-            </div>
-            <div>
-              <dt>{t('metrics.bm25.evictions')}</dt>
-              <dd className="kb-num">{formatInt(metrics.bm25Cache.evictions)}</dd>
-            </div>
-          </dl>
-          {metrics.bm25Cache.entries.length === 0 ? (
-            <p className="kb-muted">{t('metrics.bm25.empty')}</p>
-          ) : (
-            <ul className="kb-metrics-cache-list">
-              {metrics.bm25Cache.entries.map((entry) => (
-                <li key={entry.kbId} className="kb-metrics-cache-item">
-                  <span className="kb-metrics-cache-name" title={kbNameOf(entry.kbId)}>
-                    {kbNameOf(entry.kbId)}
-                  </span>
-                  <span className="kb-metrics-cache-facts kb-num">
-                    {t('metrics.bm25.entryFacts', {
-                      docs: formatInt(entry.docCount),
-                      chunks: formatInt(entry.chunkCount),
-                      terms: formatInt(entry.termCount),
-                      ms: Math.round(entry.lastBuildMs)
-                    })}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <Card size="sm">
+          <CardHeader>
+            <CardTitle className="kb-metrics-section-title" role="heading" aria-level={3}>
+              {t('metrics.section.bm25')}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <dl className="kb-metrics-facts">
+              <div>
+                <dt>{t('metrics.bm25.cached')}</dt>
+                <dd className="kb-num">
+                  {t('metrics.bm25.cachedValue', {
+                    cached: formatInt(metrics.bm25Cache.cachedKbs),
+                    max: formatInt(metrics.bm25Cache.maxCachedKbs)
+                  })}
+                  <Progress
+                    value={ratioPercent(metrics.bm25Cache.cachedKbs, metrics.bm25Cache.maxCachedKbs)}
+                    aria-label={t('metrics.bm25.cached')}
+                  />
+                </dd>
+              </div>
+              <div>
+                <dt>{t('metrics.bm25.chunks')}</dt>
+                <dd className="kb-num">
+                  {t('metrics.bm25.chunksValue', {
+                    chunks: formatInt(metrics.bm25Cache.totalChunks),
+                    max: formatInt(metrics.bm25Cache.maxTotalChunks)
+                  })}
+                  <Progress
+                    value={ratioPercent(metrics.bm25Cache.totalChunks, metrics.bm25Cache.maxTotalChunks)}
+                    aria-label={t('metrics.bm25.chunks')}
+                  />
+                </dd>
+              </div>
+              <div>
+                <dt>{t('metrics.bm25.hits')}</dt>
+                <dd className="kb-num">{formatInt(metrics.bm25Cache.hits)}</dd>
+              </div>
+              <div>
+                <dt>{t('metrics.bm25.misses')}</dt>
+                <dd className="kb-num">{formatInt(metrics.bm25Cache.misses)}</dd>
+              </div>
+              <div>
+                <dt>{t('metrics.bm25.evictions')}</dt>
+                <dd className="kb-num">{formatInt(metrics.bm25Cache.evictions)}</dd>
+              </div>
+            </dl>
+            {metrics.bm25Cache.entries.length === 0 ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyDescription>{t('metrics.bm25.empty')}</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <ul className="kb-metrics-cache-list">
+                {metrics.bm25Cache.entries.map((entry) => (
+                  <li key={entry.kbId} className="kb-metrics-cache-item">
+                    <span className="kb-metrics-cache-name" title={kbNameOf(entry.kbId)}>
+                      {kbNameOf(entry.kbId)}
+                    </span>
+                    <span className="kb-metrics-cache-facts kb-num">
+                      {t('metrics.bm25.entryFacts', {
+                        docs: formatInt(entry.docCount),
+                        chunks: formatInt(entry.chunkCount),
+                        terms: formatInt(entry.termCount),
+                        ms: Math.round(entry.lastBuildMs)
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {showFailedSection && (
@@ -892,7 +952,7 @@ function DeveloperDiagnosticsCard({
           )}
         </div>
       )}
-    </section>
+    </Card>
   )
 }
 
@@ -942,7 +1002,7 @@ export function SettingsPanel({
           onRequestRebuild={requestRebuild}
         >
           <ColorwayCard colorway={colorway} onColorwayChange={onColorwayChange} />
-          <section className="kb-engine-card kb-settings-devmode">
+          <Card className="kb-engine-card kb-settings-devmode">
             <div className="kb-settings-dev-row">
               <div className="kb-settings-dev-text">
                 <h2 className="kb-settings-dev-title">{t('settings.devMode')}</h2>
@@ -954,7 +1014,7 @@ export function SettingsPanel({
                 aria-label={t('settings.devMode')}
               />
             </div>
-          </section>
+          </Card>
           {devMode && (
             <DeveloperDiagnosticsCard
               engine={engine}

@@ -721,10 +721,16 @@ test('search hits carry storage:// mediaRef/mediaRefs and degrade silently when 
 
 test('attach_media adds up to 3 unique image ChatFileBlocks only for image-capable models and render.result roundtrips', async () => {
   const docs = {
-    imgDoc: { id: 'imgDoc', kb_id: 'kb1', kind: 'image', storage_id: 'blob-img', file_name: 'img.png', mime: 'image/png', parent_doc_id: null },
+    imgDoc: {
+      id: 'imgDoc', kb_id: 'kb1', kind: 'image', storage_id: 'blob-img', file_name: 'img.png', mime: 'image/png',
+      parent_doc_id: null, meta_json: JSON.stringify({ caption: '  Standalone\n  diagram  ', vision: { description: 'A wide diagram' } })
+    },
     audDoc: { id: 'audDoc', kb_id: 'kb1', kind: 'audio', storage_id: 'blob-aud', file_name: 'aud.mp3', mime: 'audio/mpeg', parent_doc_id: null },
     textDoc: { id: 'textDoc', kb_id: 'kb1', kind: 'text', storage_id: 'blob-text', file_name: 't.md', mime: 'text/markdown', parent_doc_id: null },
-    in1: { id: 'in1', kb_id: 'kb1', kind: 'image', storage_id: 'blob-i1', file_name: 'i1.png', mime: 'image/png', parent_doc_id: 'textDoc' },
+    in1: {
+      id: 'in1', kb_id: 'kb1', kind: 'image', storage_id: 'blob-i1', file_name: 'i1.png', mime: 'image/png',
+      parent_doc_id: 'textDoc', meta_json: JSON.stringify({ vision: { description: 'Inline\n description' } })
+    },
     in2: { id: 'in2', kb_id: 'kb1', kind: 'image', storage_id: 'blob-i2', file_name: 'i2.png', mime: 'image/png', parent_doc_id: 'textDoc' },
     in3: { id: 'in3', kb_id: 'kb1', kind: 'image', storage_id: 'blob-i3', file_name: 'i3.png', mime: 'image/png', parent_doc_id: 'textDoc' },
     in4: { id: 'in4', kb_id: 'kb1', kind: 'image', storage_id: 'blob-i4', file_name: 'i4.png', mime: 'image/png', parent_doc_id: 'textDoc' }
@@ -777,6 +783,9 @@ test('attach_media adds up to 3 unique image ChatFileBlocks only for image-capab
   assert.deepEqual(fileBlocks.map((block) => block.filename), ['img.png', 'i1.png', 'i2.png'])
   assert.deepEqual(fileBlocks.map((block) => block.mediaType), ['image/png', 'image/png', 'image/png'])
   assert.deepEqual(fileBlocks.map((block) => block.fileSize), [PNG_BYTES.byteLength, PNG_BYTES_2.byteLength, PNG_BYTES_3.byteLength])
+  assert.equal(fileBlocks[0].alt, 'Standalone diagram')
+  assert.equal(fileBlocks[1].alt, 'Inline description')
+  assert.equal(Object.hasOwn(fileBlocks[2], 'alt'), false)
   for (const block of fileBlocks) {
     assert.equal(block.type, 'file')
     assert.equal(block.data.type, 'reference')
@@ -1189,6 +1198,7 @@ test('kb_read view_media returns ChatTextBlock + ChatFileBlock for multimodal mo
     mediaType: 'image/png',
     filename: 'diagram.png',
     fileSize: PNG_BYTES.byteLength,
+    alt: 'Cap',
     data: { type: 'reference', reference: imageView.mediaRef }
   })
   assert.equal(storage.created.length, 1)
@@ -1252,6 +1262,35 @@ test('kb_read view_media returns ChatTextBlock + ChatFileBlock for multimodal mo
     kind: 'generic',
     content: audioView.content
   })
+
+  const longHarness = makeViewHarness({
+    storage: makeStorage(),
+    ctxValues: { ai },
+    call,
+    blobs: { 'blob-long': PNG_BYTES_3 },
+    docs: {
+      imgLong: {
+        id: 'imgLong',
+        kb_id: 'kb1',
+        title: 'Long Caption',
+        file_name: 'long.png',
+        kind: 'image',
+        mime: 'image/png',
+        storage_id: 'blob-long',
+        status: 'completed',
+        meta_json: JSON.stringify({ caption: `  Long\n caption   ${'x'.repeat(400)}` }),
+        parent_doc_id: null,
+        anchor_chunk_index: -1,
+        width: 10,
+        height: 10
+      }
+    }
+  })
+  const longView = await longHarness.read.run({ action: 'view_media', doc_id: 'imgLong' }, call)
+  assert.equal(longView.content[1].type, 'file')
+  assert.ok(longView.content[1].alt.startsWith('Long caption xxx'))
+  assert.ok(longView.content[1].alt.length <= 240)
+  assert.ok(longView.content[1].alt.endsWith('…'))
 
   const textAudio = await textHarness.read.run({ action: 'view_media', doc_id: 'aud1' }, call)
   assert.equal(textAudio.model_supports_media, false)

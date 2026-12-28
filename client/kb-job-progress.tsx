@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button } from '@chatluna/ui-kit'
+import { Badge, Button, Card, Progress } from '@chatluna/ui-kit'
 import { useTranslate } from '@chatluna/ui-client/client'
 import { IconLoader2 } from '@tabler/icons-react'
 import { friendlyTextOr } from './friendly-error.ts'
@@ -8,6 +8,22 @@ import type { KbJobView } from './types.ts'
 
 function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, Math.round(value)))
+}
+
+type StatusBadgeVariant = 'default' | 'destructive' | 'secondary' | 'outline'
+
+function statusBadgeVariant(status: string): StatusBadgeVariant {
+  switch (status) {
+    case 'completed':
+      return 'secondary'
+    case 'failed':
+      return 'destructive'
+    case 'cancelled':
+    case 'queued':
+      return 'secondary'
+    default:
+      return 'outline'
+  }
 }
 
 function percentOfJob(job: KbJobView): number | null {
@@ -78,7 +94,8 @@ export function KbJobProgressPanel({
   const cancelledNotice = job?.status === 'cancelled' ? t('jobs.cancelled') : undefined
 
   return (
-    <section
+    <Card
+      size="sm"
       className="kb-job-panel"
       data-kind={entry.kind}
       data-status={panelStatus}
@@ -90,7 +107,9 @@ export function KbJobProgressPanel({
           {active && <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />}
           <span>{label}</span>
         </span>
-        <span className="kb-job-status">{statusLine}</span>
+        <Badge variant={statusBadgeVariant(panelStatus)} className="kb-job-status">
+          {statusLine}
+        </Badge>
         {detailParts.length > 0 && (
           <span className="kb-job-detail kb-num">{detailParts.join(' · ')}</span>
         )}
@@ -114,20 +133,12 @@ export function KbJobProgressPanel({
         </span>
       </div>
       {job !== undefined && (
-        <div
-          className="kb-job-track"
-          role="progressbar"
+        <Progress
+          className="kb-job-progress"
+          value={percent}
+          max={100}
           aria-label={label}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={percent === null ? undefined : percent}
-        >
-          {percent === null ? (
-            <span className="kb-job-bar kb-job-bar--indeterminate" />
-          ) : (
-            <span className="kb-job-bar" style={{ width: `${percent}%` }} />
-          )}
-        </div>
+        />
       )}
       {progressMessage !== '' && job !== undefined && job.status === 'running' && (
         <p className="kb-job-message">{progressMessage}</p>
@@ -151,6 +162,6 @@ export function KbJobProgressPanel({
       {cancelledNotice !== undefined && (
         <p className="kb-job-note">{cancelledNotice}</p>
       )}
-    </section>
+    </Card>
   )
 }

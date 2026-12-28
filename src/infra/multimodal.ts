@@ -12,6 +12,18 @@ import type {
   KbVisionMeta,
   KbVisionSource
 } from '../types.ts'
+import {
+  abortHostChatRun,
+  bindHostAiOperation,
+  getHostAi,
+  getHostChatLuna,
+  type HostAiChatParams,
+  type HostAiListenParams,
+  type HostChatOptions,
+  type HostContextLike,
+  type HostListenOptions,
+  type HostListenResult
+} from './host-services.ts'
 import { isRecord, readField } from './unknown.ts'
 
 export const MAX_VISION_DESCRIPTION_CHARS = 4000
@@ -215,10 +227,6 @@ export function audioStructuredContent(
   return parts.join('\n\n')
 }
 
-export interface HostBindingContext {
-  get(name: string): unknown
-}
-
 function isThenable(value: unknown): value is PromiseLike<unknown> {
   if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return false
   return typeof Reflect.get(value, 'then') === 'function'
@@ -360,30 +368,51 @@ function awaitBounded<T>(
   return promise
 }
 
-export function bindListen(ctx: HostBindingContext): KbListenFunction {
+export function bindListen(ctx: HostContextLike): KbListenFunction {
   return async (req) => {
-    const raw: unknown = ctx.get('chatluna')
-    if (typeof raw !== 'object' || raw === null) {
-      throw new Error('chatluna listen service unavailable')
+    const chatluna = getHostChatLuna(ctx)
+    const listen = chatluna?.listen
+    const ai = getHostAi(ctx)
+    const createListen = ai?.listen
+    const hasChatlunaListen = chatluna !== undefined && typeof listen === 'function'
+    const hasAiListen = ai !== undefined && typeof createListen === 'function'
+    if (!hasChatlunaListen && !hasAiListen) {
+      throw new Error(
+        chatluna === undefined ? 'chatluna listen service unavailable' : 'chatluna listen verb unavailable'
+      )
     }
-    const listen: unknown = Reflect.get(raw, 'listen')
-    if (typeof listen !== 'function') throw new Error('chatluna listen verb unavailable')
     const model = req.model.trim() === '' ? '@listen' : req.model.trim()
     if (req.signal?.aborted) throw new Error('chatluna listen aborted')
-    const options: Record<string, unknown> = {
+    const options: HostListenOptions = {
       mimeType: req.mimeType,
       model,
       timeout: { total: 120_000 },
       ...(req.signal === undefined ? {} : { signal: req.signal })
     }
+    const audio = Buffer.from(req.bytes.buffer, req.bytes.byteOffset, req.bytes.byteLength)
     const task = Promise.resolve().then(async () => {
       if (req.signal?.aborted) throw new Error('chatluna listen aborted')
-      const result: unknown = await Promise.resolve(
-        Reflect.apply(listen, raw, [
-          Buffer.from(req.bytes.buffer, req.bytes.byteOffset, req.bytes.byteLength),
-          options
-        ])
-      )
+      let result: unknown
+      if (hasChatlunaListen && chatluna !== undefined && typeof listen === 'function') {
+        result = await Promise.resolve(listen.call(chatluna, audio, options))
+      } else {
+        if (!hasAiListen || ai === undefined || typeof createListen !== 'function') {
+          throw new Error('chatluna listen verb unavailable')
+        }
+        const operation = createListen.call(ai, model)
+        const bound = await bindHostAiOperation<HostAiListenParams, Promise<HostListenResult>>(operation, {
+          ...(req.signal === undefined ? {} : { signal: req.signal }),
+          timeout: { total: 120_000 }
+        })
+        if (bound === undefined) throw new Error('chatluna listen verb unavailable')
+        result = await bound.call({
+          audio: {
+            type: 'file',
+            mediaType: req.mimeType,
+            data: { type: 'data', data: audio.toString('base64') }
+          }
+        })
+      }
       if (isRecord(result)) {
         const failure =
           finishFailureReason(readField(result, 'finish')) ?? eventFinishFailure(result)
@@ -405,11 +434,18 @@ export function bindListen(ctx: HostBindingContext): KbListenFunction {
   }
 }
 
-export function bindVision(ctx: HostBindingContext): KbVisionFunction {
+export function bindVision(ctx: HostContextLike): KbVisionFunction {
   return async (req) => {
-    const raw: unknown = ctx.get('chatluna')
-    if (typeof raw !== 'object' || raw === null) {
-      throw new Error('chatluna vision service unavailable')
+    const chatluna = getHostChatLuna(ctx)
+    const chat = chatluna?.chat
+    const ai = getHostAi(ctx)
+    const createChat = ai?.chat
+    const hasChatlunaChat = chatluna !== undefined && typeof chat === 'function'
+    const hasAiChat = ai !== undefined && typeof createChat === 'function'
+    if (!hasChatlunaChat && !hasAiChat) {
+      throw new Error(
+        chatluna === undefined ? 'chatluna vision service unavailable' : 'chatluna vision model unavailable'
+      )
     }
     const model = req.model.trim() === '' ? '@vision' : req.model.trim()
     if (req.signal?.aborted) throw new Error('chatluna vision aborted')
@@ -427,50 +463,32 @@ export function bindVision(ctx: HostBindingContext): KbVisionFunction {
         ]
       }
     ]
-    const chat: unknown = Reflect.get(raw, 'chat')
-    if (typeof chat === 'function') {
-      const run: unknown = Reflect.apply(chat, raw, [
-        { model, messages, timeout: { total: 45_000 }, cache: false }
-      ])
-      const runAbort = (): void => {
-        if ((typeof run !== 'object' && typeof run !== 'function') || run === null) return
-        const abort: unknown = Reflect.get(run, 'abort')
-        if (typeof abort === 'function') Reflect.apply(abort, run, ['aborted'])
-      }
+    if (hasChatlunaChat && chatluna !== undefined && typeof chat === 'function') {
+      const options: HostChatOptions = { model, messages, timeout: { total: 45_000 }, cache: false }
+      const run: unknown = chat.call(chatluna, options)
       const text = await awaitBounded(
         resolveChatRunText(run, 'chatluna vision'),
         'chatluna vision',
         45_000,
         req.signal,
-        runAbort
+        () => abortHostChatRun(run, 'aborted')
       )
       return { text, model }
     }
-    const ai: unknown = ctx.get('ai')
-    if (typeof ai !== 'object' || ai === null) throw new Error('chatluna vision model unavailable')
-    const aiChat: unknown = Reflect.get(ai, 'chat')
-    if (typeof aiChat !== 'function') throw new Error('chatluna vision model unavailable')
-    const runner: unknown = Reflect.apply(aiChat, ai, [model])
-    if (typeof runner !== 'object' || runner === null) throw new Error('chatluna vision model unavailable')
-    const bind: unknown = Reflect.get(runner, 'bind')
-    if (typeof bind !== 'function') throw new Error('chatluna vision model unavailable')
+    if (!hasAiChat || ai === undefined || typeof createChat !== 'function') {
+      throw new Error('chatluna vision model unavailable')
+    }
+    const operation = createChat.call(ai, model)
     // Invoke/await bind and call only inside awaitBounded's task so a pending
     // bind or never-settling host call cannot bypass timeout or abort.
     const task = Promise.resolve().then(async () => {
       if (req.signal?.aborted) throw new Error('chatluna vision aborted')
-      const boundRaw: unknown = Reflect.apply(bind, runner, [
-        {
-          ...(req.signal === undefined ? {} : { signal: req.signal }),
-          timeout: { total: 45_000 }
-        }
-      ])
-      const bound: unknown = isThenable(boundRaw) ? await boundRaw : boundRaw
-      if ((typeof bound !== 'object' && typeof bound !== 'function') || bound === null) {
-        throw new Error('chatluna vision model unavailable')
-      }
-      const call: unknown = Reflect.get(bound, 'call')
-      if (typeof call !== 'function') throw new Error('chatluna vision model unavailable')
-      const stream: unknown = await Promise.resolve(Reflect.apply(call, bound, [{ messages }]))
+      const bound = await bindHostAiOperation<HostAiChatParams, AsyncIterable<unknown>>(operation, {
+        ...(req.signal === undefined ? {} : { signal: req.signal }),
+        timeout: { total: 45_000 }
+      })
+      if (bound === undefined) throw new Error('chatluna vision model unavailable')
+      const stream: unknown = await Promise.resolve(bound.call({ messages }))
       const collected = await collectEventText(stream, 'chatluna vision')
       if (collected.trim() === '') throw new Error('chatluna vision returned empty text')
       return collected

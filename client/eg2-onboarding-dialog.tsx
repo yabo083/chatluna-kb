@@ -1,6 +1,16 @@
 import * as React from 'react'
 import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
   Button,
+  Card,
+  CardAction,
+  CardContent,
+  CardFooter,
+  CardHeader,
+  CardTitle,
   Checkbox,
   Dialog,
   DialogContent,
@@ -10,7 +20,16 @@ import {
   DialogTitle,
   Field,
   FieldLabel,
-  Input
+  Input,
+  Progress,
+  RadioGroup,
+  RadioGroupItem,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+  ToggleGroup,
+  ToggleGroupItem
 } from '@chatluna/ui-kit'
 import { useTranslate } from '@chatluna/ui-client/client'
 import { IconCheck, IconCopy, IconLoader2 } from '@tabler/icons-react'
@@ -414,37 +433,41 @@ function CommandBlockView({
     copyLabel = copied.ok ? t('onboarding.commands.copied') : t('onboarding.commands.copyFailed')
   }
   return (
-    <div className="kb-onboarding-command">
-      <div className="kb-onboarding-command-head">
-        <span id={titleId} className="kb-onboarding-command-title">
+    <Card size="sm" className="kb-onboarding-command">
+      <CardHeader className="kb-onboarding-command-head">
+        <CardTitle id={titleId} className="kb-onboarding-command-title">
           {t(block.titleKey)}
-        </span>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="kb-onboarding-copy"
-          disabled={disabled}
-          aria-describedby={titleId}
-          onClick={() => onCopy(block.id, block.code)}
-        >
-          {copied !== undefined && copied.ok ? (
-            <IconCheck size={14} aria-hidden="true" />
-          ) : (
-            <IconCopy size={14} aria-hidden="true" />
-          )}
-          <span aria-live="polite">{copyLabel}</span>
-        </Button>
-      </div>
-      <pre className="kb-onboarding-command-code" tabIndex={0}>
-        <code>{block.code}</code>
-      </pre>
-      {copied !== undefined && !copied.ok && (
-        <p className="kb-onboarding-copy-error" role="alert">
-          {t('onboarding.commands.copyFailed')}
-        </p>
-      )}
-    </div>
+        </CardTitle>
+        <CardAction>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="kb-onboarding-copy"
+            disabled={disabled}
+            aria-describedby={titleId}
+            onClick={() => onCopy(block.id, block.code)}
+          >
+            {copied !== undefined && copied.ok ? (
+              <IconCheck size={14} aria-hidden="true" />
+            ) : (
+              <IconCopy size={14} aria-hidden="true" />
+            )}
+            <span aria-live="polite">{copyLabel}</span>
+          </Button>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="kb-onboarding-command-body">
+        <pre className="kb-onboarding-command-code" tabIndex={0}>
+          <code>{block.code}</code>
+        </pre>
+        {copied !== undefined && !copied.ok && (
+          <Alert variant="destructive" className="kb-onboarding-copy-error">
+            <AlertDescription>{t('onboarding.commands.copyFailed')}</AlertDescription>
+          </Alert>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -452,19 +475,33 @@ function OutcomeMessage({ outcome }: { outcome: SaveOutcome }) {
   const t = useTranslate('kb')
   if (outcome.kind === 'no-sync') {
     return (
-      <div className="kb-onboarding-outcome" data-tone="success" role="status" aria-live="polite">
-        <p className="kb-onboarding-outcome-title">{t('onboarding.outcome.noSync')}</p>
-        <p className="kb-engine-hint">{t('onboarding.outcome.noSyncHint')}</p>
-      </div>
+      <Alert
+        className="kb-onboarding-outcome"
+        data-tone="success"
+        role="status"
+        aria-live="polite"
+      >
+        <AlertTitle className="kb-onboarding-outcome-title">
+          {t('onboarding.outcome.noSync')}
+        </AlertTitle>
+        <AlertDescription className="kb-engine-hint">
+          {t('onboarding.outcome.noSyncHint')}
+        </AlertDescription>
+      </Alert>
     )
   }
   if (outcome.kind === 'sync-error') {
     return (
-      <div className="kb-onboarding-outcome" data-tone="warning" role="status" aria-live="polite">
-        <p className="kb-onboarding-outcome-title">
+      <Alert
+        variant="destructive"
+        className="kb-onboarding-outcome"
+        role="status"
+        aria-live="polite"
+      >
+        <AlertTitle className="kb-onboarding-outcome-title">
           {t('onboarding.outcome.syncError', { message: outcome.message })}
-        </p>
-      </div>
+        </AlertTitle>
+      </Alert>
     )
   }
   const result = outcome.result
@@ -472,31 +509,48 @@ function OutcomeMessage({ outcome }: { outcome: SaveOutcome }) {
   if (outcome.kind === 'sync-unsupported') {
     const manualModel = nonEmpty(result.modelAddress) || EG2_SYNC_MODEL
     return (
-      <div className="kb-onboarding-outcome" data-tone="warning" role="status" aria-live="polite">
-        <p className="kb-onboarding-outcome-title">
+      <Alert
+        className="kb-onboarding-outcome"
+        data-tone="warning"
+        role="status"
+        aria-live="polite"
+      >
+        <AlertTitle className="kb-onboarding-outcome-title">
           {t('onboarding.outcome.syncUnsupported', { reason })}
-        </p>
-        <p className="kb-engine-hint">{t('onboarding.outcome.syncManual', { model: manualModel })}</p>
-      </div>
+        </AlertTitle>
+        <AlertDescription className="kb-engine-hint">
+          {t('onboarding.outcome.syncManual', { model: manualModel })}
+        </AlertDescription>
+      </Alert>
     )
   }
   if (outcome.kind === 'sync-not-synced') {
     return (
-      <div className="kb-onboarding-outcome" data-tone="warning" role="status" aria-live="polite">
-        <p className="kb-onboarding-outcome-title">
+      <Alert
+        className="kb-onboarding-outcome"
+        data-tone="warning"
+        role="status"
+        aria-live="polite"
+      >
+        <AlertTitle className="kb-onboarding-outcome-title">
           {t('onboarding.outcome.syncNotSynced', { reason })}
-        </p>
-      </div>
+        </AlertTitle>
+      </Alert>
     )
   }
   const model = nonEmpty(result.modelAddress) || EG2_SYNC_MODEL
   const previous = nonEmpty(result.previousEmbedModel) || t('engine.unset')
   return (
-    <div className="kb-onboarding-outcome" data-tone="success" role="status" aria-live="polite">
-      <p className="kb-onboarding-outcome-title">
+    <Alert
+      className="kb-onboarding-outcome"
+      data-tone="success"
+      role="status"
+      aria-live="polite"
+    >
+      <AlertTitle className="kb-onboarding-outcome-title">
         {t('onboarding.outcome.syncDone', { model, previous })}
-      </p>
-    </div>
+      </AlertTitle>
+    </Alert>
   )
 }
 
@@ -543,7 +597,6 @@ export function Eg2OnboardingDialog({
   const testSeqRef = React.useRef(0)
   const overviewSeqRef = React.useRef(0)
   const copyTimerRef = React.useRef<number | undefined>(undefined)
-  const scenarioRefs = React.useRef<Array<HTMLButtonElement | null>>([])
 
   React.useEffect(() => {
     aliveRef.current = true
@@ -639,22 +692,6 @@ export function Eg2OnboardingDialog({
     clearCopy()
   }
 
-  const handleScenarioKeyDown = (
-    event: React.KeyboardEvent<HTMLButtonElement>,
-    index: number
-  ) => {
-    const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown'
-    const backward = event.key === 'ArrowLeft' || event.key === 'ArrowUp'
-    if (!forward && !backward) return
-    event.preventDefault()
-    const nextIndex = (index + (forward ? 1 : -1) + SCENARIOS.length) % SCENARIOS.length
-    const next = SCENARIOS[nextIndex]
-    if (next === undefined) return
-    selectScenario(next.id)
-    const node = scenarioRefs.current[nextIndex]
-    if (node !== null && node !== undefined) node.focus()
-  }
-
   const selectNetwork = (next: OnboardingNetwork) => {
     if (locked || saved) return
     setNetwork(next)
@@ -664,6 +701,16 @@ export function Eg2OnboardingDialog({
   const selectOs = (next: OnboardingOs) => {
     if (locked || saved) return
     setOs(next)
+    clearCopy()
+  }
+
+  const handleStepChange = (value: string | number) => {
+    if (typeof value !== 'number') return
+    if (value !== 1 && value !== 2 && value !== 3) return
+    if (locked || saved) return
+    if (value === step) return
+    if (value !== step - 1 && value !== step + 1) return
+    setStep(value)
     clearCopy()
   }
 
@@ -944,79 +991,102 @@ export function Eg2OnboardingDialog({
           <DialogTitle>{t('onboarding.title')}</DialogTitle>
           <DialogDescription>{t('onboarding.description')}</DialogDescription>
         </DialogHeader>
-        <ol className="kb-onboarding-steps" aria-label={t('onboarding.stepsLabel')}>
-          {STEPS.map((item) => {
-            let state: 'done' | 'active' | 'todo' = 'todo'
-            if (item.id < step) state = 'done'
-            else if (item.id === step) state = 'active'
-            return (
-              <li
-                key={item.id}
-                className="kb-onboarding-step"
-                data-state={state}
-                aria-current={item.id === step ? 'step' : undefined}
-              >
-                <span className="kb-onboarding-step-index" aria-hidden="true">
-                  {item.id < step ? <IconCheck size={13} /> : item.id}
-                </span>
-                <span className="kb-onboarding-step-label">{t(item.labelKey)}</span>
-              </li>
-            )
-          })}
-        </ol>
+        <Tabs value={step} onValueChange={handleStepChange} className="kb-onboarding-tabs">
+          <TabsList
+            variant="line"
+            className="kb-onboarding-steps"
+            aria-label={t('onboarding.stepsLabel')}
+          >
+            {STEPS.map((item) => {
+              let state: 'done' | 'active' | 'todo' = 'todo'
+              if (item.id < step) state = 'done'
+              else if (item.id === step) state = 'active'
+              const reachable = item.id === step || item.id === step - 1 || item.id === step + 1
+              return (
+                <TabsTrigger
+                  key={item.id}
+                  value={item.id}
+                  className="kb-onboarding-step"
+                  data-state={state}
+                  aria-current={item.id === step ? 'step' : undefined}
+                  disabled={locked || saved || !reachable}
+                >
+                  <span className="kb-onboarding-step-index" aria-hidden="true">
+                    {item.id < step ? <IconCheck size={13} /> : item.id}
+                  </span>
+                  <span className="kb-onboarding-step-label">{t(item.labelKey)}</span>
+                </TabsTrigger>
+              )
+            })}
+          </TabsList>
+          <Progress
+            className="kb-onboarding-progress"
+            value={Math.round((step / STEPS.length) * 100)}
+            max={100}
+            aria-label={t('onboarding.stepsLabel')}
+          />
 
-        <div className="kb-onboarding-body">
-          {step === 1 && (
-            <>
+          <div className="kb-onboarding-body">
+            <TabsContent value={1} className="kb-onboarding-step-panel">
               <div className="kb-onboarding-section-head">
                 <h3 className="kb-onboarding-heading">{t('onboarding.device.heading')}</h3>
                 <p className="kb-onboarding-hint">{t('onboarding.device.hint')}</p>
               </div>
-              <div
+              <RadioGroup
                 className="kb-onboarding-scenarios"
-                role="radiogroup"
                 aria-label={t('onboarding.device.heading')}
+                value={scenario}
+                onValueChange={(value) => {
+                  if (
+                    typeof value === 'string' &&
+                    (value === 'full-single' || value === 'light-text' || value === 'dual-nodes')
+                  ) {
+                    selectScenario(value)
+                  }
+                }}
+                disabled={locked || saved}
               >
-                {SCENARIOS.map((option, index) => {
+                {SCENARIOS.map((option) => {
                   const selected = option.id === scenario
+                  const inputId = `kb-onboarding-scenario-${option.id}`
                   return (
-                    <button
+                    <label
                       key={option.id}
-                      ref={(node) => {
-                        scenarioRefs.current[index] = node
-                      }}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      tabIndex={selected ? 0 : -1}
+                      htmlFor={inputId}
                       className="kb-onboarding-scenario"
-                      disabled={locked}
-                      onClick={() => selectScenario(option.id)}
-                      onKeyDown={(event) => handleScenarioKeyDown(event, index)}
+                      data-state={selected ? 'checked' : 'unchecked'}
+                      data-disabled={locked || saved ? 'true' : undefined}
+                      onClick={() => {
+                        if (selected) selectScenario(option.id)
+                      }}
                     >
                       <span className="kb-onboarding-scenario-head">
+                        <RadioGroupItem
+                          id={inputId}
+                          value={option.id}
+                          className="kb-onboarding-scenario-radio"
+                          aria-label={t(option.titleKey)}
+                        />
                         <span className="kb-onboarding-scenario-title">
                           {t(option.titleKey)}
                         </span>
                         {option.recommended && (
-                          <span className="kb-onboarding-scenario-badge">
+                          <Badge variant="secondary" className="kb-onboarding-scenario-badge">
                             {t('onboarding.device.recommended')}
-                          </span>
+                          </Badge>
                         )}
                       </span>
                       <span className="kb-onboarding-scenario-desc">{t(option.descKey)}</span>
                       <span className="kb-onboarding-scenario-meta">
                         {t('onboarding.device.endpoint', { url: option.endpoint })}
                       </span>
-                    </button>
+                    </label>
                   )
                 })}
-              </div>
-            </>
-          )}
+              </RadioGroup>
+            </TabsContent>
 
-          {step === 2 && (
-            <>
+            <TabsContent value={2} className="kb-onboarding-step-panel">
               <div className="kb-onboarding-section-head">
                 <h3 className="kb-onboarding-heading">{t('onboarding.commands.heading')}</h3>
                 <p className="kb-onboarding-hint">{t('onboarding.commands.hint')}</p>
@@ -1026,28 +1096,24 @@ export function Eg2OnboardingDialog({
                   <span className="kb-onboarding-toggle-label" id="kb-onboarding-network-label">
                     {t('onboarding.network.label')}
                   </span>
-                  <div
+                  <ToggleGroup
                     className="kb-onboarding-toggle"
-                    role="group"
                     aria-labelledby="kb-onboarding-network-label"
+                    value={[network]}
+                    onValueChange={(next) => {
+                      const picked = next[0]
+                      if (picked === 'mirror' || picked === 'direct') selectNetwork(picked)
+                      else if (next.length === 0) selectNetwork(network)
+                    }}
+                    disabled={locked || saved}
                   >
-                    <button
-                      type="button"
-                      aria-pressed={network === 'mirror'}
-                      disabled={locked}
-                      onClick={() => selectNetwork('mirror')}
-                    >
+                    <ToggleGroupItem value="mirror" disabled={locked || saved}>
                       {t('onboarding.network.mirror')}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={network === 'direct'}
-                      disabled={locked}
-                      onClick={() => selectNetwork('direct')}
-                    >
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="direct" disabled={locked || saved}>
                       {t('onboarding.network.direct')}
-                    </button>
-                  </div>
+                    </ToggleGroupItem>
+                  </ToggleGroup>
                   <p className="kb-onboarding-toggle-hint">
                     {network === 'mirror'
                       ? t('onboarding.network.mirrorHint')
@@ -1058,28 +1124,24 @@ export function Eg2OnboardingDialog({
                   <span className="kb-onboarding-toggle-label" id="kb-onboarding-os-label">
                     {t('onboarding.os.label')}
                   </span>
-                  <div
+                  <ToggleGroup
                     className="kb-onboarding-toggle"
-                    role="group"
                     aria-labelledby="kb-onboarding-os-label"
+                    value={[os]}
+                    onValueChange={(next) => {
+                      const picked = next[0]
+                      if (picked === 'windows' || picked === 'linux') selectOs(picked)
+                      else if (next.length === 0) selectOs(os)
+                    }}
+                    disabled={locked || saved}
                   >
-                    <button
-                      type="button"
-                      aria-pressed={os === 'windows'}
-                      disabled={locked}
-                      onClick={() => selectOs('windows')}
-                    >
+                    <ToggleGroupItem value="windows" disabled={locked || saved}>
                       {t('onboarding.os.windows')}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={os === 'linux'}
-                      disabled={locked}
-                      onClick={() => selectOs('linux')}
-                    >
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="linux" disabled={locked || saved}>
                       {t('onboarding.os.linux')}
-                    </button>
-                  </div>
+                    </ToggleGroupItem>
+                  </ToggleGroup>
                 </div>
               </div>
               {commandGroups.map((group) => (
@@ -1088,9 +1150,14 @@ export function Eg2OnboardingDialog({
                     <h4 className="kb-onboarding-command-group-title">{t(group.headingKey)}</h4>
                   )}
                   {group.notes.map((note) => (
-                    <p key={note.textKey} className="kb-onboarding-note" data-tone={note.tone}>
-                      {t(note.textKey)}
-                    </p>
+                    <Alert
+                      key={note.textKey}
+                      className="kb-onboarding-note"
+                      data-tone={note.tone}
+                      role="note"
+                    >
+                      <AlertDescription>{t(note.textKey)}</AlertDescription>
+                    </Alert>
                   ))}
                   {group.blocks.map((block) => (
                     <CommandBlockView
@@ -1103,11 +1170,9 @@ export function Eg2OnboardingDialog({
                   ))}
                 </section>
               ))}
-            </>
-          )}
+            </TabsContent>
 
-          {step === 3 && (
-            <>
+            <TabsContent value={3} className="kb-onboarding-step-panel">
               <div className="kb-onboarding-section-head">
                 <h3 className="kb-onboarding-heading">{t('onboarding.connect.heading')}</h3>
                 <p className="kb-onboarding-hint">{t('onboarding.connect.hint')}</p>
@@ -1135,9 +1200,9 @@ export function Eg2OnboardingDialog({
                     {textUrlHint}
                   </p>
                   {textUrlShowInvalid && (
-                    <p className="kb-settings-feedback kb-settings-feedback-error">
-                      {t('onboarding.url.invalid')}
-                    </p>
+                    <Alert variant="destructive">
+                      <AlertDescription>{t('onboarding.url.invalid')}</AlertDescription>
+                    </Alert>
                   )}
                 </Field>
                 {dual && (
@@ -1163,9 +1228,9 @@ export function Eg2OnboardingDialog({
                       {t('onboarding.url.nodeBHint')}
                     </p>
                     {multimodalUrlShowInvalid && (
-                      <p className="kb-settings-feedback kb-settings-feedback-error">
-                        {t('onboarding.url.invalid')}
-                      </p>
+                      <Alert variant="destructive">
+                        <AlertDescription>{t('onboarding.url.invalid')}</AlertDescription>
+                      </Alert>
                     )}
                   </Field>
                 )}
@@ -1205,19 +1270,23 @@ export function Eg2OnboardingDialog({
                   <span>{testing ? t('onboarding.test.testing') : t('onboarding.test.action')}</span>
                 </Button>
                 {testError !== undefined && (
-                  <p className="kb-settings-feedback kb-settings-feedback-error" role="alert">
-                    {t('onboarding.test.failedWithMessage', { message: testError })}
-                  </p>
+                  <Alert variant="destructive">
+                    <AlertDescription>
+                      {t('onboarding.test.failedWithMessage', { message: testError })}
+                    </AlertDescription>
+                  </Alert>
                 )}
                 {testResult !== undefined && (
-                  <div
+                  <Alert
+                    variant={testPassed ? 'default' : 'destructive'}
                     className="kb-onboarding-test-result"
                     data-tone={testPassed ? 'success' : 'danger'}
                     role="status"
                     aria-live="polite"
                   >
                     <div className="kb-onboarding-test-head">
-                      <span
+                      <Badge
+                        variant={testPassed ? 'secondary' : 'destructive'}
                         className="kb-eg2-badge"
                         data-tone={testPassed ? 'success' : 'danger'}
                       >
@@ -1227,7 +1296,7 @@ export function Eg2OnboardingDialog({
                           aria-hidden="true"
                         />
                         <span>{testPassedMessage}</span>
-                      </span>
+                      </Badge>
                       {testResult.dimension !== null && (
                         <span className="kb-num">
                           {t('settings.eg2.test.dimension', { dim: testResult.dimension })}
@@ -1281,80 +1350,96 @@ export function Eg2OnboardingDialog({
                         ))}
                       </ul>
                     )}
-                  </div>
+                  </Alert>
                 )}
               </div>
 
               {testPassed && !saved && (
-                <div className="kb-onboarding-consent">
-                  <label className="kb-onboarding-consent-row">
-                    <Checkbox
-                      checked={consent}
-                      disabled={locked}
-                      aria-describedby="kb-onboarding-consent-notes"
-                      onCheckedChange={(checked) => setConsent(checked === true)}
-                    />
-                    <span className="kb-onboarding-consent-text">
-                      <span className="kb-onboarding-consent-title">
-                        {t('onboarding.consent.label')}
+                <Card size="sm" className="kb-onboarding-consent">
+                  <CardContent className="kb-onboarding-consent-body">
+                    <label className="kb-onboarding-consent-row">
+                      <Checkbox
+                        checked={consent}
+                        disabled={locked}
+                        aria-describedby="kb-onboarding-consent-notes"
+                        onCheckedChange={(checked) => setConsent(checked === true)}
+                      />
+                      <span className="kb-onboarding-consent-text">
+                        <span className="kb-onboarding-consent-title">
+                          {t('onboarding.consent.label')}
+                        </span>
+                        <span className="kb-onboarding-consent-current">
+                          {t('onboarding.consent.current', { model: currentFrameworkEmbed })}
+                        </span>
                       </span>
-                      <span className="kb-onboarding-consent-current">
-                        {t('onboarding.consent.current', { model: currentFrameworkEmbed })}
-                      </span>
-                    </span>
-                  </label>
-                  <ul className="kb-onboarding-consent-notes" id="kb-onboarding-consent-notes">
-                    <li>{t('onboarding.consent.ecosystem')}</li>
-                    <li>{t('onboarding.consent.rebuild')}</li>
-                    <li>{t('onboarding.consent.unchecked')}</li>
-                  </ul>
-                </div>
+                    </label>
+                    <ul className="kb-onboarding-consent-notes" id="kb-onboarding-consent-notes">
+                      <li>{t('onboarding.consent.ecosystem')}</li>
+                      <li>{t('onboarding.consent.rebuild')}</li>
+                      <li>{t('onboarding.consent.unchecked')}</li>
+                    </ul>
+                  </CardContent>
+                </Card>
               )}
 
               {saveError !== undefined && (
-                <p
+                <Alert
+                  variant={
+                    saveError === t('onboarding.save.permissionDenied') ? 'default' : 'destructive'
+                  }
                   className={
-                    saveError === t('onboarding.save.permissionDenied')
-                      ? 'kb-muted'
-                      : 'kb-settings-feedback kb-settings-feedback-error'
+                    saveError === t('onboarding.save.permissionDenied') ? 'kb-muted' : undefined
                   }
                   role="alert"
                 >
-                  {saveError}
-                </p>
+                  <AlertDescription>{saveError}</AlertDescription>
+                </Alert>
               )}
 
               {saved && syncing && (
-                <p className="kb-onboarding-outcome" data-tone="pending" role="status" aria-live="polite">
+                <Alert
+                  className="kb-onboarding-outcome"
+                  data-tone="pending"
+                  role="status"
+                  aria-live="polite"
+                >
                   <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
-                  <span>{t('onboarding.save.syncing')}</span>
-                </p>
+                  <AlertDescription>{t('onboarding.save.syncing')}</AlertDescription>
+                </Alert>
               )}
               {saved && outcome !== undefined && <OutcomeMessage outcome={outcome} />}
 
               {saved && overviewState === 'failed' && (
-                <p className="kb-onboarding-note" data-tone="warning" role="alert">
-                  {t('onboarding.overview.failed')}
-                </p>
+                <Alert variant="destructive">
+                  <AlertDescription>{t('onboarding.overview.failed')}</AlertDescription>
+                </Alert>
               )}
               {saved && overviewState === 'done' && rebuildKbs.length === 0 && (
-                <p className="kb-engine-hint" role="status">
-                  {t('onboarding.overview.clean')}
-                </p>
+                <Alert
+                  className="kb-onboarding-outcome"
+                  data-tone="success"
+                  role="status"
+                >
+                  <AlertDescription>{t('onboarding.overview.clean')}</AlertDescription>
+                </Alert>
               )}
 
               {showRebuild && (
-                <div className="kb-onboarding-rebuild">
-                  <h4 className="kb-onboarding-rebuild-title">
-                    {t('onboarding.rebuild.title', { count: rebuildKbs.length })}
-                  </h4>
-                  <p className="kb-onboarding-rebuild-body">{t('onboarding.rebuild.body')}</p>
-                  <ul className="kb-onboarding-rebuild-list">
-                    {rebuildKbs.map((kb) => (
-                      <li key={kb.kbId}>{kb.name}</li>
-                    ))}
-                  </ul>
-                  <div className="kb-onboarding-rebuild-actions">
+                <Card size="sm" className="kb-onboarding-rebuild">
+                  <CardHeader>
+                    <CardTitle className="kb-onboarding-rebuild-title">
+                      {t('onboarding.rebuild.title', { count: rebuildKbs.length })}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="kb-onboarding-rebuild-content">
+                    <p className="kb-onboarding-rebuild-body">{t('onboarding.rebuild.body')}</p>
+                    <ul className="kb-onboarding-rebuild-list">
+                      {rebuildKbs.map((kb) => (
+                        <li key={kb.kbId}>{kb.name}</li>
+                      ))}
+                    </ul>
+                  </CardContent>
+                  <CardFooter className="kb-onboarding-rebuild-actions">
                     <Button
                       type="button"
                       variant="outline"
@@ -1373,12 +1458,12 @@ export function Eg2OnboardingDialog({
                     >
                       {t('onboarding.rebuild.go')}
                     </Button>
-                  </div>
-                </div>
+                  </CardFooter>
+                </Card>
               )}
-            </>
-          )}
-        </div>
+            </TabsContent>
+          </div>
+        </Tabs>
 
         {renderFooter()}
       </DialogContent>

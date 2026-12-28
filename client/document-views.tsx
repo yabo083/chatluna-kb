@@ -3,11 +3,24 @@ import {
   AlertDescription,
   Badge,
   Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
   Empty,
   EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyTitle,
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious,
   Select,
   SelectContent,
   SelectGroup,
@@ -21,15 +34,16 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  ToggleGroup,
+  ToggleGroupItem,
   Tooltip,
   TooltipContent,
-  TooltipTrigger
+  TooltipTrigger,
+  paginationRange
 } from '@chatluna/ui-kit'
 import { useTranslate } from '@chatluna/ui-client/client'
 import {
   IconAlertTriangle,
-  IconChevronLeft,
-  IconChevronRight,
   IconFileText,
   IconFileTypePdf,
   IconFolder,
@@ -63,10 +77,10 @@ export function StatusPill({ status }: { status: KbDocStatus }) {
   return (
     <Tooltip>
       <TooltipTrigger render={<span className="kb-tooltip-anchor" />}>
-        <span className="kb-status-pill" data-status={status}>
+        <Badge variant="outline" className="kb-status-pill" data-status={status}>
           <span className="kb-status-dot" aria-hidden="true" />
           {t(`status.${status}`)}
-        </span>
+        </Badge>
       </TooltipTrigger>
       <TooltipContent>{t(`statusHint.${status}`)}</TooltipContent>
     </Tooltip>
@@ -97,28 +111,25 @@ export function ViewModeToggle({
   cardLabel: string
 }) {
   return (
-    <div className="kb-segmented" role="group" aria-label={label}>
-      <button
-        type="button"
-        className="kb-segmented-btn"
-        aria-label={cardLabel}
-        aria-pressed={value === 'card'}
-        title={cardLabel}
-        onClick={() => onChange('card')}
-      >
+    <ToggleGroup
+      className="kb-segmented"
+      aria-label={label}
+      size="sm"
+      spacing={0}
+      variant="outline"
+      value={[value]}
+      onValueChange={(next) => {
+        const picked = next[0]
+        if (picked === 'card' || picked === 'list') onChange(picked)
+      }}
+    >
+      <ToggleGroupItem value="card" aria-label={cardLabel} title={cardLabel}>
         <IconLayoutGrid size={15} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="kb-segmented-btn"
-        aria-label={listLabel}
-        aria-pressed={value === 'list'}
-        title={listLabel}
-        onClick={() => onChange('list')}
-      >
+      </ToggleGroupItem>
+      <ToggleGroupItem value="list" aria-label={listLabel} title={listLabel}>
         <IconList size={15} aria-hidden="true" />
-      </button>
-    </div>
+      </ToggleGroupItem>
+    </ToggleGroup>
   )
 }
 
@@ -192,18 +203,22 @@ function DocNameText({
   title,
   fileName,
   folderPath,
-  folderFilter
+  folderFilter,
+  heading = false
 }: {
   title: string
   fileName: string
   folderPath: string
   folderFilter: string | undefined
+  heading?: boolean
 }) {
   const visible = visibleFileName(fileName, title)
   const showFolder = folderPath !== '' && folderPath !== (folderFilter ?? '')
-  return (
-    <span className="kb-doc-name-text">
-      <span className="kb-doc-title">{title}</span>
+  const content = (
+    <>
+      {heading
+        ? <CardTitle className="kb-doc-title" role="heading" aria-level={3}>{title}</CardTitle>
+        : <span className="kb-doc-title">{title}</span>}
       {visible !== undefined && <span className="kb-doc-file">{visible}</span>}
       {showFolder && (
         <span className="kb-doc-folder" title={folderPath}>
@@ -211,8 +226,11 @@ function DocNameText({
           <span className="kb-doc-folder-text">{folderPath}</span>
         </span>
       )}
-    </span>
+    </>
   )
+  return heading
+    ? <div className="kb-doc-name-text">{content}</div>
+    : <span className="kb-doc-name-text">{content}</span>
 }
 
 function DocFailureNote({ doc }: { doc: KbDocumentListView }) {
@@ -291,38 +309,6 @@ function ReparseButton({
   )
 }
 
-type PaginationItem = number | 'ellipsis'
-
-function paginationItems(page: number, pageCount: number): readonly PaginationItem[] {
-  if (pageCount <= 1) return []
-  const current = Math.min(Math.max(1, page), pageCount)
-  const pages = new Set<number>([1, pageCount, current - 1, current, current + 1])
-  if (current <= 3) {
-    pages.add(2)
-    pages.add(3)
-    pages.add(4)
-  }
-  if (current >= pageCount - 2) {
-    pages.add(pageCount - 1)
-    pages.add(pageCount - 2)
-    pages.add(pageCount - 3)
-  }
-  const sorted = [...pages]
-    .filter((value) => value >= 1 && value <= pageCount)
-    .sort((left, right) => left - right)
-  const items: PaginationItem[] = []
-  let previous = 0
-  for (const value of sorted) {
-    if (previous !== 0 && value - previous > 1) {
-      if (value - previous === 2) items.push(previous + 1)
-      else items.push('ellipsis')
-    }
-    items.push(value)
-    previous = value
-  }
-  return items
-}
-
 export function DocumentPagination({
   page,
   pageCount,
@@ -341,9 +327,9 @@ export function DocumentPagination({
   const t = useTranslate('kb')
   const safePageCount = Math.max(1, pageCount)
   const current = Math.min(Math.max(1, page), safePageCount)
-  const items = paginationItems(current, safePageCount)
+  const items = paginationRange(current - 1, safePageCount)
   return (
-    <nav className="kb-pagination" aria-label={t('pagination.label')} aria-busy={loading}>
+    <Pagination className="kb-pagination" aria-label={t('pagination.label')} aria-busy={loading}>
       <div className="kb-pagination-size">
         <span className="kb-pagination-size-label">{t('pagination.perPage')}</span>
         <Select
@@ -369,51 +355,50 @@ export function DocumentPagination({
         </Select>
       </div>
       {safePageCount > 1 && (
-        <div className="kb-pagination-pages">
-          <button
-            type="button"
-            className="kb-page-btn"
-            aria-label={t('pagination.prev')}
-            title={t('pagination.prev')}
-            disabled={loading || current <= 1}
-            onClick={() => onPageChange(Math.max(1, current - 1))}
-          >
-            <IconChevronLeft size={15} aria-hidden="true" />
-          </button>
+        <PaginationContent className="kb-pagination-pages">
+          <PaginationItem>
+            <PaginationPrevious
+              size="icon-sm"
+              className="pl-0 pr-0"
+              aria-label={t('pagination.prev')}
+              title={t('pagination.prev')}
+              disabled={loading || current <= 1}
+              onClick={() => onPageChange(Math.max(1, current - 1))}
+            />
+          </PaginationItem>
           {items.map((item, index) =>
-            item === 'ellipsis' ? (
-              <span key={`ellipsis-${index}`} className="kb-page-ellipsis" aria-hidden="true">
-                {'…'}
-              </span>
+            item === -1 ? (
+              <PaginationItem key={`ellipsis-${index}`}>
+                <PaginationEllipsis />
+              </PaginationItem>
             ) : (
-              <button
-                key={item}
-                type="button"
-                className="kb-page-btn"
-                aria-label={t('pagination.pageNumber', { page: item })}
-                aria-current={item === current ? 'page' : 'false'}
-                disabled={loading}
-                onClick={() => {
-                  if (item !== current) onPageChange(item)
-                }}
-              >
-                {item}
-              </button>
+              <PaginationItem key={item}>
+                <PaginationLink
+                  aria-label={t('pagination.pageNumber', { page: item + 1 })}
+                  isActive={item + 1 === current}
+                  disabled={loading}
+                  onClick={() => {
+                    if (item + 1 !== current) onPageChange(item + 1)
+                  }}
+                >
+                  {item + 1}
+                </PaginationLink>
+              </PaginationItem>
             )
           )}
-          <button
-            type="button"
-            className="kb-page-btn"
-            aria-label={t('pagination.next')}
-            title={t('pagination.next')}
-            disabled={loading || current >= safePageCount}
-            onClick={() => onPageChange(Math.min(safePageCount, current + 1))}
-          >
-            <IconChevronRight size={15} aria-hidden="true" />
-          </button>
-        </div>
+          <PaginationItem>
+            <PaginationNext
+              size="icon-sm"
+              className="pl-0 pr-0"
+              aria-label={t('pagination.next')}
+              title={t('pagination.next')}
+              disabled={loading || current >= safePageCount}
+              onClick={() => onPageChange(Math.min(safePageCount, current + 1))}
+            />
+          </PaginationItem>
+        </PaginationContent>
       )}
-    </nav>
+    </Pagination>
   )
 }
 
@@ -422,10 +407,12 @@ function ViewSkeleton({ variant }: { variant: 'list' | 'card' }) {
     return (
       <div className="kb-doc-card-grid" aria-hidden="true">
         {Array.from({ length: SKELETON_COUNT }, (_, index) => (
-          <div key={index} className="kb-doc-card kb-skeleton-card">
-            <Skeleton className="kb-skeleton-line" />
-            <Skeleton className="kb-skeleton-line kb-skeleton-line--short" />
-          </div>
+          <Card key={index} size="sm" className="kb-doc-card kb-skeleton-card">
+            <CardContent className="kb-skeleton-card-body">
+              <Skeleton className="kb-skeleton-line" />
+              <Skeleton className="kb-skeleton-line kb-skeleton-line--short" />
+            </CardContent>
+          </Card>
         ))}
       </div>
     )
@@ -561,38 +548,57 @@ export function DocumentCardView({
       {error !== undefined && <ViewError message={error} />}
       <div className="kb-doc-card-grid">
         {docs.map((doc) => (
-          <article
+          <Card
             key={doc.id}
+            size="sm"
             className="kb-doc-card"
             data-active={doc.id === activeDocId ? 'true' : 'false'}
           >
-            <button
-              type="button"
-              className="kb-doc-card-main"
-              title={doc.title}
-              onClick={() => onOpen(doc.id)}
-            >
-              <span className="kb-doc-kind">
-                <DocKindGlyph kind={doc.kind} fileName={doc.fileName} />
-              </span>
-              <DocNameText
+            <CardHeader>
+              <div
+                className="kb-doc-card-main"
+                role="button"
+                tabIndex={0}
                 title={doc.title}
-                fileName={doc.fileName}
-                folderPath={doc.folderPath}
-                folderFilter={folderFilter}
-              />
-            </button>
-            <div className="kb-doc-card-row">
-              <StatusPill status={doc.status} />
-              <Badge variant="outline">{t(`kind.${doc.kind}`)}</Badge>
-            </div>
-            <DocFailureNote doc={doc} />
-            <div className="kb-doc-card-meta">
-              <span>{t('doclist.chunks', { count: doc.chunkCount })}</span>
-              <span>{t('doclist.chars', { count: doc.charCount })}</span>
-              <span>{t('doclist.updated', { time: formatTime(doc.updatedAt) })}</span>
-            </div>
-            <div className="kb-doc-card-actions">
+                onClick={() => onOpen(doc.id)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    onOpen(doc.id)
+                  }
+                }}
+              >
+                <span className="kb-doc-kind">
+                  <DocKindGlyph kind={doc.kind} fileName={doc.fileName} />
+                </span>
+                <DocNameText
+                  title={doc.title}
+                  fileName={doc.fileName}
+                  folderPath={doc.folderPath}
+                  folderFilter={folderFilter}
+                  heading
+                />
+              </div>
+              <div className="kb-doc-card-row">
+                <StatusPill status={doc.status} />
+                <Badge variant="outline" className="kb-doc-kind-badge">
+                  {t(`kind.${doc.kind}`)}
+                </Badge>
+              </div>
+            </CardHeader>
+            {doc.status === 'failed' && (
+              <CardContent>
+                <DocFailureNote doc={doc} />
+              </CardContent>
+            )}
+            <CardContent className="kb-doc-card-meta-wrap">
+              <CardDescription className="kb-doc-card-meta">
+                <span>{t('doclist.chunks', { count: doc.chunkCount })}</span>
+                <span>{t('doclist.chars', { count: doc.charCount })}</span>
+                <span>{t('doclist.updated', { time: formatTime(doc.updatedAt) })}</span>
+              </CardDescription>
+            </CardContent>
+            <CardFooter className="kb-doc-card-actions">
               <Button variant="outline" size="sm" onClick={() => onOpen(doc.id)}>
                 {t('doclist.actions.view')}
               </Button>
@@ -611,8 +617,8 @@ export function DocumentCardView({
                 <IconTrash size={14} aria-hidden="true" />
                 {t('actions.delete')}
               </Button>
-            </div>
-          </article>
+            </CardFooter>
+          </Card>
         ))}
       </div>
     </>

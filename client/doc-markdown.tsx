@@ -1,6 +1,25 @@
 import * as React from 'react'
+import {
+  Badge,
+  Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  Separator
+} from '@chatluna/ui-kit'
 import { useTranslate } from '@chatluna/ui-client/client'
+import { IconChevronDown } from '@tabler/icons-react'
 import { Lexer, lexer } from 'marked'
+import {
+  IMAGE_TOKEN_PREFIX,
+  MAX_OBSIDIAN_COMMENT_CHARS,
+  closingFenceOf,
+  parseImageTokenInner,
+  projectImageSpec,
+  scanFenceState,
+  stripObsidianCommentsAcrossSegments
+} from '../src/infra/obsidian-syntax.ts'
+import type { FenceState } from '../src/infra/obsidian-syntax.ts'
 import type { KbFrontmatterEntryView } from './types.ts'
 
 export interface MarkdownSection {
@@ -34,55 +53,14 @@ export function isMarkdownFileName(fileName: string, mime: string): boolean {
   return mediaType === 'text/markdown' || mediaType === 'text/x-markdown' || mediaType === 'text/mdx'
 }
 
-const IMAGE_TOKEN_PREFIX = 'kb-img:'
-const IMAGE_SPEC_MAX_ALT = 200
-const IMAGE_SPEC_MIN_SIZE = 1
-const IMAGE_SPEC_MAX_SIZE = 4096
-
 /**
- * Mirrors src/obsidian.ts parseImageToken: accepts the token inner text
- * (`kb-img:<id>[|<spec>]`) and returns the asset id plus parsed display spec.
+ * Thin projection of the shared `parseImageTokenInner` onto the renderer's
+ * optional-field spec shape (invalid specs invalidate the whole token).
  */
 export function parseImageToken(inner: string): ParsedImageToken | undefined {
-  const body = inner.startsWith(IMAGE_TOKEN_PREFIX) ? inner.slice(IMAGE_TOKEN_PREFIX.length) : inner
-  if (body.includes('\n') || body.includes('\r')) return undefined
-  const pipe = body.indexOf('|')
-  const assetId = (pipe === -1 ? body : body.slice(0, pipe)).trim()
-  if (assetId === '') return undefined
-  const spec = parseImageSpec(pipe === -1 ? undefined : body.slice(pipe + 1))
-  if (spec === undefined) return undefined
-  return { assetId, spec }
-}
-
-function validImageDimension(raw: string): number | undefined {
-  if (!/^\d{1,4}$/u.test(raw)) return undefined
-  const value = Number(raw)
-  if (!Number.isInteger(value) || value < IMAGE_SPEC_MIN_SIZE || value > IMAGE_SPEC_MAX_SIZE) {
-    return undefined
-  }
-  return value
-}
-
-/** Mirrors src/obsidian.ts parseImageTokenSpec: invalid specs invalidate the whole token. */
-function parseImageSpec(raw: string | undefined): ImageSpec | undefined {
-  if (raw === undefined) return {}
-  if (raw.includes('\n') || raw.includes('\r')) return undefined
-  const trimmed = raw.trim()
-  if (trimmed === '') return {}
-  if (/^\d+$/u.test(trimmed)) {
-    const width = validImageDimension(trimmed)
-    return width === undefined ? undefined : { width }
-  }
-  const pair = /^(\d+)x(\d+)$/iu.exec(trimmed)
-  if (pair !== null) {
-    const width = validImageDimension(pair[1] ?? '')
-    const height = validImageDimension(pair[2] ?? '')
-    if (width === undefined || height === undefined) return undefined
-    return { width, height }
-  }
-  if (trimmed.length > IMAGE_SPEC_MAX_ALT) return undefined
-  if (trimmed.includes('[[') || trimmed.includes(']]')) return undefined
-  return { alt: trimmed }
+  const parsed = parseImageTokenInner(inner)
+  if (parsed === undefined) return undefined
+  return { assetId: parsed.assetId, spec: projectImageSpec(parsed.spec) }
 }
 
 export function cleanHeadingTitle(raw: string): string {
@@ -127,54 +105,6 @@ function safeHref(raw: string): string | undefined {
 
 function isHtmlComment(text: string): boolean {
   return text.trimStart().startsWith('<!--')
-}
-
-interface FenceState {
-  char: '`' | '~'
-  length: number
-}
-
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/u
-const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/u
-
-function fenceCharOf(marker: string): '`' | '~' | undefined {
-  const char = marker.charAt(0)
-  return char === '`' || char === '~' ? char : undefined
-}
-
-function openingFenceOf(line: string): FenceState | undefined {
-  const match = FENCE_OPEN.exec(line)
-  if (match === null) return undefined
-  const marker = match[1] ?? ''
-  const char = fenceCharOf(marker)
-  if (char === undefined) return undefined
-  if (char === '`' && (match[2] ?? '').includes('`')) return undefined
-  return { char, length: marker.length }
-}
-
-function closingFenceOf(line: string): FenceState | undefined {
-  const match = FENCE_CLOSE.exec(line)
-  if (match === null) return undefined
-  const marker = match[1] ?? ''
-  const char = fenceCharOf(marker)
-  if (char === undefined) return undefined
-  return { char, length: marker.length }
-}
-
-function scanFenceState(markdown: string, initial: FenceState | undefined): FenceState | undefined {
-  let fence = initial
-  for (const line of markdown.split(/\r\n|\r|\n/u)) {
-    if (fence !== undefined) {
-      const closing = closingFenceOf(line)
-      if (closing !== undefined && closing.char === fence.char && closing.length >= fence.length) {
-        fence = undefined
-      }
-      continue
-    }
-    const opening = openingFenceOf(line)
-    if (opening !== undefined) fence = opening
-  }
-  return fence
 }
 
 function lastNonEmptyLine(markdown: string): string | undefined {
@@ -779,171 +709,6 @@ function renderCallout(
   )
 }
 
-interface TextRange {
-  start: number
-  end: number
-}
-
-const MAX_OBSIDIAN_COMMENT_CHARS = 8192
-
-function lineAt(text: string, lineStart: number): { content: string; lineEnd: number } {
-  const nextNl = text.indexOf('\n', lineStart)
-  const lineEnd = nextNl === -1 ? text.length : nextNl + 1
-  const rawLine = text.slice(lineStart, nextNl === -1 ? text.length : nextNl)
-  const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
-  return { content: line.replace(/^(?: {0,3}> ?)*/u, ''), lineEnd }
-}
-
-/** Starts of lines that can open a fenced code block (used to bound inline code spans). */
-function fenceCandidateStarts(text: string): number[] {
-  const starts: number[] = []
-  let lineStart = 0
-  while (lineStart <= text.length) {
-    const { content, lineEnd } = lineAt(text, lineStart)
-    if (openingFenceOf(content) !== undefined) starts.push(lineStart)
-    if (lineEnd >= text.length) break
-    lineStart = lineEnd
-  }
-  return starts
-}
-
-/** Closing index (after the closing backtick run) for an inline span, bounded by `limit`. */
-function inlineCodeEndAt(text: string, tick: number, limit: number): number {
-  let runEnd = tick
-  while (runEnd < limit && text[runEnd] === '`') runEnd += 1
-  const runLength = runEnd - tick
-  let search = runEnd
-  while (search < limit) {
-    const next = text.indexOf('`', search)
-    if (next === -1 || next >= limit) return -1
-    let end = next
-    while (end < limit && text[end] === '`') end += 1
-    if (end - next === runLength) return end
-    search = end
-  }
-  return -1
-}
-
-/**
- * Mirrors src/obsidian.ts %%comment%% semantics: single- or multi-line, code
- * spans/fences untouched, unclosed or oversized comment spans preserved raw.
- * Sequential state machine: outside comments it skips fenced/inline code;
- * once a comment opens, backticks and fences no longer mask the closing `%%`.
- * Returns removal ranges so callers can strip sections without losing offsets.
- */
-function commentRemovalRanges(text: string): TextRange[] {
-  if (!text.includes('%%')) return []
-  const fenceStarts = fenceCandidateStarts(text)
-  const removals: TextRange[] = []
-  let pos = 0
-  let fence: FenceState | undefined
-  let fenceCandidateIndex = 0
-  let inComment = false
-  let oversized = false
-  let commentStart = -1
-  let bufferLength = 0
-  while (pos < text.length) {
-    const atLineStart = pos === 0 || text[pos - 1] === '\n'
-    if (!inComment && atLineStart) {
-      const { content, lineEnd } = lineAt(text, pos)
-      if (fence !== undefined) {
-        const closing = closingFenceOf(content)
-        if (closing !== undefined && closing.char === fence.char && closing.length >= fence.length) {
-          fence = undefined
-        }
-        pos = lineEnd
-        continue
-      }
-      const opening = openingFenceOf(content)
-      if (opening !== undefined) {
-        fence = opening
-        pos = lineEnd
-        continue
-      }
-    }
-    if (inComment) {
-      if (text.startsWith('%%', pos)) {
-        if (!oversized) removals.push({ start: commentStart, end: pos + 2 })
-        inComment = false
-        oversized = false
-        commentStart = -1
-        bufferLength = 0
-        pos += 2
-        continue
-      }
-      bufferLength += 1
-      if (bufferLength > MAX_OBSIDIAN_COMMENT_CHARS) oversized = true
-      pos += 1
-      continue
-    }
-    if (text[pos] === '`') {
-      while (fenceCandidateIndex < fenceStarts.length && (fenceStarts[fenceCandidateIndex] ?? 0) <= pos) {
-        fenceCandidateIndex += 1
-      }
-      const limit = fenceStarts[fenceCandidateIndex] ?? text.length
-      const end = inlineCodeEndAt(text, pos, limit)
-      if (end !== -1) {
-        pos = end
-        continue
-      }
-      let runEnd = pos
-      while (runEnd < text.length && text[runEnd] === '`') runEnd += 1
-      pos = runEnd
-      continue
-    }
-    if (text.startsWith('%%', pos)) {
-      inComment = true
-      oversized = false
-      commentStart = pos
-      bufferLength = 0
-      pos += 2
-      continue
-    }
-    pos += 1
-  }
-  return removals
-}
-
-function applyCommentRemovals(text: string, baseOffset: number, removals: readonly TextRange[]): string {
-  const sectionStart = baseOffset
-  const sectionEnd = baseOffset + text.length
-  let out = ''
-  let cursor = 0
-  for (const removal of removals) {
-    if (removal.start >= sectionEnd) break
-    const start = Math.max(removal.start, sectionStart)
-    const end = Math.min(removal.end, sectionEnd)
-    if (end <= start) continue
-    const localStart = start - sectionStart
-    const localEnd = end - sectionStart
-    if (localStart > cursor) out += text.slice(cursor, localStart)
-    if (localEnd > cursor) cursor = localEnd
-  }
-  if (cursor < text.length) out += text.slice(cursor)
-  return out
-}
-
-/**
- * Strip Obsidian comments across the whole reading flow so a span split over
- * chunk/section boundaries is still hidden, then map removals back per section.
- */
-function stripCommentsAcrossSections(sectionTexts: readonly string[]): string[] {
-  if (sectionTexts.length === 0) return []
-  if (!sectionTexts.some((text) => text.includes('%%'))) return [...sectionTexts]
-  const offsets: number[] = []
-  let combined = ''
-  for (let index = 0; index < sectionTexts.length; index += 1) {
-    offsets.push(combined.length)
-    combined += sectionTexts[index] ?? ''
-    if (index < sectionTexts.length - 1) combined += '\n'
-  }
-  const removals = commentRemovalRanges(combined)
-  if (removals.length === 0) return [...sectionTexts]
-  return sectionTexts.map((text, index) =>
-    applyCommentRemovals(text, offsets[index] ?? 0, removals)
-  )
-}
-
 function renderBlockToken(
   token: unknown,
   context: MarkdownInlineContext,
@@ -1150,25 +915,34 @@ function stripLeadingFrontmatter(markdown: string): string {
 
 function FrontmatterCard({ entries }: { entries: readonly KbFrontmatterEntryView[] }) {
   const t = useTranslate('kb')
+  const [open, setOpen] = React.useState(false)
   return (
-    <details className="kb-md-frontmatter">
-      <summary className="kb-md-frontmatter-summary">
+    <Collapsible className="kb-md-frontmatter" open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger
+        render={<Button type="button" variant="ghost" size="sm" className="kb-md-frontmatter-summary" />}
+      >
         <span>{t('md.frontmatter')}</span>
-        <span className="kb-md-frontmatter-count">{entries.length}</span>
-      </summary>
-      <dl className="kb-md-meta-list">
-        {entries.map((entry, index) => {
-          const rowKey = `meta-${index}`
-          const labelKey = META_LABEL_KEYS[entry.key]
-          return (
-            <div key={rowKey} className="kb-md-meta-row">
-              <dt className="kb-md-meta-key">{labelKey === undefined ? entry.key : t(labelKey)}</dt>
-              <dd className="kb-md-meta-value">{renderMetaValue(entry.value, rowKey)}</dd>
-            </div>
-          )
-        })}
-      </dl>
-    </details>
+        <Badge variant="secondary" className="kb-md-frontmatter-count">
+          {entries.length}
+        </Badge>
+        <IconChevronDown size={15} aria-hidden="true" className="kb-md-frontmatter-chevron" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="kb-md-frontmatter-content">
+        <Separator />
+        <dl className="kb-md-meta-list">
+          {entries.map((entry, index) => {
+            const rowKey = `meta-${index}`
+            const labelKey = META_LABEL_KEYS[entry.key]
+            return (
+              <div key={rowKey} className="kb-md-meta-row">
+                <dt className="kb-md-meta-key">{labelKey === undefined ? entry.key : t(labelKey)}</dt>
+                <dd className="kb-md-meta-value">{renderMetaValue(entry.value, rowKey)}</dd>
+              </div>
+            )
+          })}
+        </dl>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
@@ -1218,7 +992,7 @@ function MarkdownArticleView({
   const rawSectionTexts = sections.map((section, index) =>
     markdown && index === 0 ? stripLeadingFrontmatter(section.markdown) : section.markdown
   )
-  const strippedSectionTexts = markdown ? stripCommentsAcrossSections(rawSectionTexts) : rawSectionTexts
+  const strippedSectionTexts = markdown ? stripObsidianCommentsAcrossSegments(rawSectionTexts) : rawSectionTexts
   let fence: FenceState | undefined
   let previousFenceLine: string | undefined
   for (let index = 0; index < sections.length; index += 1) {

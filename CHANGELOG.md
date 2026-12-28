@@ -4,9 +4,26 @@ All notable changes to `chatluna-plugin-kb` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.1.0] - 2026-12-28 - Typed Cordis Bindings, Full `@chatluna/ui-kit` Migration & CSS Modularization
 
-- Aligning host model bindings (`@embed` / `@rerank` / `@vision` / `@listen`) with upcoming ChatLuna v2 Cordis AI/Provider services ([v2-mirror#1133](https://github.com/ChatLunaLab/v2-mirror/issues/1133)) and framework media compression ([v2-mirror#1131](https://github.com/ChatLunaLab/v2-mirror/issues/1131)).
+> Live production benchmark report: see [PERFORMANCE.md](PERFORMANCE.md).
+
+### Added
+- **Typed Cordis Host Service Layer (`src/infra/host-services.ts`)**: Replaced weak `Reflect.get`/`Reflect.apply` host plumbing across `chatluna-runtime.ts`, `multimodal.ts`, and `tools/media.ts` with strongly-typed Cordis service contracts aligned with ChatLuna v2 `@chatluna/ai-runtime` (`ctx.chatluna.*` verbs with automatic typed `ctx.ai.*` fallback) and `@chatluna/vector` `VectorService`.
+- **Multimodal `ChatFileBlock.alt` Alignment**: `kb_read(action='view_media')` and `search(attach_media=true)` now attach concise `alt` captions/descriptions (capped at 240 chars) onto emitted image `ChatFileBlock`s, aligning with ChatLuna v2 `@chatluna/image-preview` and `@chatluna/ai-media-caps`.
+- **Shared Pure Obsidian Syntax & Modular Code Chunker**: Extracted zero-dependency browser-safe `src/infra/obsidian-syntax.ts` (including non-overlapping `stripObsidianCommentsAcrossSegments` with zero-allocation fast exit) shared across server indexing and the Markdown reader, plus separated `src/infra/code-chunker.ts` and `src/infra/text-metrics.ts` with zero value/type cycles.
+- **Production Performance Benchmark (`PERFORMANCE.md`)**: Documented live `bren9np` benchmarks on 1,010 docs / 8,683 chunks (`0.45 ms` cold index load, `~1.8–5.6 ms` LFS1 BM25, `~3.2–4.0 ms` warm exact vector search, `0` V8 BM25 heap chunks, `0` drift across 4/4 KBs).
+
+### Changed
+- **Complete `@chatluna/ui-kit` Control Migration**: Replaced remaining hand-rolled controls across all 19 WebUI panels/dialogs with native `@chatluna/ui-kit` primitives (`Collapsible`, `RadioGroup`, `ToggleGroup`, `Tabs`, `Card`, `Badge`, `Breadcrumb`, `Pagination`, `Progress`, `Alert`, `Empty`, `Separator`) for consistent light/dark theming and zero horizontal overflow on 390px viewports.
+- **Modular CSS Split & Slimming**: Split the monolithic `6,445`-line `client/kb.css` into a 4-line entry importing `client/styles/{tokens,workbench,reader,settings}.css` (`2,520` total lines, `-60.9%`, `0` dead classes), shrinking `dist/client.css` by `15.0%` (`105.1 KB → 89.3 KB`), `dist/client.js` by `6.1%`, and `dist/page-*.js` by `3.8%`.
+
+### Fixed
+- **EG2 Settings Status Strip**: Rendered the top node status pills strictly from the saved active topology instead of unsaved draft radio selections (preventing dual-node offline `Node B` status from being mislabeled as single-node offline), adding a clear "save to apply" indicator when topology draft changes.
+
+### Removed
+- Removed internal queue telemetry chips (`活跃` / `排队` / `待处理文档` / `恢复队列`) from the main EG2 settings strip (full queue telemetry remains in Engine Diagnostics).
+- Removed the redundant workbench toolbar "Multimodal Search" button and standalone `client/multimodal-search.tsx` panel (`-1,054` net lines); backend multimodal search APIs, EG2 routing, and Bot `kb_read` multimodal tools remain intact.
 
 ## [3.0.0] - 2026-12-28 - Native Persistent Fulltext, Mature Parsers & 8-Layer Architecture
 

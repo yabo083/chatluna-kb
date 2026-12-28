@@ -2,9 +2,12 @@ import * as React from 'react'
 import {
   Alert,
   AlertDescription,
-  AlertTitle,
   Badge,
   Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
   Combobox,
   ComboboxContent,
   ComboboxEmpty,
@@ -17,7 +20,12 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
   Field,
+  FieldGroup,
   FieldLabel,
   Input,
   Select,
@@ -25,7 +33,10 @@ import {
   SelectGroup,
   SelectItem,
   SelectTrigger,
-  SelectValue
+  SelectValue,
+  Separator,
+  ToggleGroup,
+  ToggleGroupItem
 } from '@chatluna/ui-kit'
 import { apiErrorMessage, toast, useTranslate } from '@chatluna/ui-client/client'
 import {
@@ -156,38 +167,48 @@ function SpecPicker({
     seen.add(item.toLowerCase())
     options.push(item)
   }
-  const toggle = (option: string) => {
-    if (wildcard) return
-    const next = value.includes(option)
-      ? value.filter((item) => item !== option)
-      : [...value, option]
+  const pressed = wildcard ? ['*'] : [...value]
+  const handleValueChange = (nextValues: string[]) => {
+    if (nextValues.includes('*')) {
+      if (!wildcard) onChange(['*'])
+      return
+    }
+    if (wildcard) {
+      onChange([])
+      return
+    }
+    const next = value.filter((item) => nextValues.includes(item))
+    for (const item of nextValues) {
+      if (!next.includes(item)) next.push(item)
+    }
     onChange(next)
   }
   return (
     <Field>
       <FieldLabel>{label}</FieldLabel>
-      <div className="kb-spec-picker" role="group" aria-label={label}>
-        <button
-          type="button"
-          className="kb-spec-chip"
-          aria-pressed={wildcard}
-          onClick={() => onChange(wildcard ? [] : ['*'])}
-        >
+      <ToggleGroup
+        multiple
+        wrap
+        size="sm"
+        className="kb-spec-picker"
+        aria-label={label}
+        value={pressed}
+        onValueChange={handleValueChange}
+      >
+        <ToggleGroupItem value="*" className="kb-spec-chip">
           {t('rules.wildcard')}
-        </button>
+        </ToggleGroupItem>
         {options.map((option) => (
-          <button
+          <ToggleGroupItem
             key={option}
-            type="button"
+            value={option}
             className="kb-spec-chip"
-            aria-pressed={!wildcard && value.includes(option)}
             disabled={wildcard}
-            onClick={() => toggle(option)}
           >
             {option}
-          </button>
+          </ToggleGroupItem>
         ))}
-      </div>
+      </ToggleGroup>
     </Field>
   )
 }
@@ -481,96 +502,104 @@ function RuleEditorDialog({
           </DialogTitle>
           <DialogDescription>{t('rules.editorHint')}</DialogDescription>
         </DialogHeader>
-        <form className="flex flex-col gap-4" onSubmit={submit}>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="kb-rule-scene">{t('rules.scene')}</FieldLabel>
-              <Select value={scene} onValueChange={(value) => setScene(sceneOf(value))}>
-                <SelectTrigger id="kb-rule-scene" className="kb-rule-select" aria-label={t('rules.scene')}>
-                  <SelectValue>{t(`rules.scene.${scene}`)}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value="all">{t('rules.scene.all')}</SelectItem>
-                    <SelectItem value="direct">{t('rules.scene.direct')}</SelectItem>
-                    <SelectItem value="group">{t('rules.scene.group')}</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-rule-level">{t('rules.minLevel')}</FieldLabel>
-              <RuleLevelSelect value={minLevel} disabled={false} onChange={setMinLevel} />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-rule-platform">{t('rules.platform')}</FieldLabel>
-              <RulePlatformSelect
-                value={platform}
-                platforms={options.platforms}
-                disabled={false}
-                onChange={setPlatform}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-rule-guild">{t('rules.guildId')}</FieldLabel>
-              <RulePicker
-                id="kb-rule-guild"
-                value={guildId}
-                options={guildOptions}
-                placeholder={t('rules.guild.pickerPlaceholder')}
-                emptyLabel={t('rules.guild.pickerEmpty')}
-                disabled={false}
-                onChange={setGuildId}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-rule-user">{t('rules.userId')}</FieldLabel>
-              <RulePicker
-                id="kb-rule-user"
-                value={userId}
-                options={userOptions}
-                placeholder={t('rules.user.pickerPlaceholder')}
-                emptyLabel={t('rules.user.pickerEmpty')}
-                disabled={false}
-                onChange={setUserId}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="kb-rule-default">{t('rules.defaultKb')}</FieldLabel>
-              <RuleDefaultKbSelect
-                value={defaultKb}
-                kbs={kbs}
-                disabled={false}
-                onChange={setDefaultKb}
-              />
-            </Field>
-          </div>
-          <SpecPicker
-            label={t('rules.readableKbs')}
-            value={readableKbs}
-            kbs={kbs}
-            onChange={setReadableKbs}
-          />
-          <SpecPicker
-            label={t('rules.writableKbs')}
-            value={writableKbs}
-            kbs={kbs}
-            onChange={setWritableKbs}
-          />
-          <SpecPicker
-            label={t('rules.manageableKbs')}
-            value={manageableKbs}
-            kbs={kbs}
-            onChange={setManageableKbs}
-          />
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onCancel}>
-              {t('actions.cancel')}
-            </Button>
-            <Button type="submit">
-              {mode === 'create' ? t('rules.applyCreate') : t('rules.applyEdit')}
-            </Button>
-          </DialogFooter>
+        <form onSubmit={submit}>
+          <FieldGroup>
+            <Card className="kb-rule-card" size="sm">
+              <CardContent>
+                <FieldGroup>
+                  <div className="kb-settings-fields">
+                    <Field>
+                      <FieldLabel htmlFor="kb-rule-scene">{t('rules.scene')}</FieldLabel>
+                      <Select value={scene} onValueChange={(value) => setScene(sceneOf(value))}>
+                        <SelectTrigger id="kb-rule-scene" className="kb-rule-select" aria-label={t('rules.scene')}>
+                          <SelectValue>{t(`rules.scene.${scene}`)}</SelectValue>
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectGroup>
+                            <SelectItem value="all">{t('rules.scene.all')}</SelectItem>
+                            <SelectItem value="direct">{t('rules.scene.direct')}</SelectItem>
+                            <SelectItem value="group">{t('rules.scene.group')}</SelectItem>
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="kb-rule-level">{t('rules.minLevel')}</FieldLabel>
+                      <RuleLevelSelect value={minLevel} disabled={false} onChange={setMinLevel} />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="kb-rule-platform">{t('rules.platform')}</FieldLabel>
+                      <RulePlatformSelect
+                        value={platform}
+                        platforms={options.platforms}
+                        disabled={false}
+                        onChange={setPlatform}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="kb-rule-guild">{t('rules.guildId')}</FieldLabel>
+                      <RulePicker
+                        id="kb-rule-guild"
+                        value={guildId}
+                        options={guildOptions}
+                        placeholder={t('rules.guild.pickerPlaceholder')}
+                        emptyLabel={t('rules.guild.pickerEmpty')}
+                        disabled={false}
+                        onChange={setGuildId}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="kb-rule-user">{t('rules.userId')}</FieldLabel>
+                      <RulePicker
+                        id="kb-rule-user"
+                        value={userId}
+                        options={userOptions}
+                        placeholder={t('rules.user.pickerPlaceholder')}
+                        emptyLabel={t('rules.user.pickerEmpty')}
+                        disabled={false}
+                        onChange={setUserId}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="kb-rule-default">{t('rules.defaultKb')}</FieldLabel>
+                      <RuleDefaultKbSelect
+                        value={defaultKb}
+                        kbs={kbs}
+                        disabled={false}
+                        onChange={setDefaultKb}
+                      />
+                    </Field>
+                  </div>
+                  <SpecPicker
+                    label={t('rules.readableKbs')}
+                    value={readableKbs}
+                    kbs={kbs}
+                    onChange={setReadableKbs}
+                  />
+                  <SpecPicker
+                    label={t('rules.writableKbs')}
+                    value={writableKbs}
+                    kbs={kbs}
+                    onChange={setWritableKbs}
+                  />
+                  <SpecPicker
+                    label={t('rules.manageableKbs')}
+                    value={manageableKbs}
+                    kbs={kbs}
+                    onChange={setManageableKbs}
+                  />
+                </FieldGroup>
+              </CardContent>
+            </Card>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={onCancel}>
+                {t('actions.cancel')}
+              </Button>
+              <Button type="submit">
+                {mode === 'create' ? t('rules.applyCreate') : t('rules.applyEdit')}
+              </Button>
+            </DialogFooter>
+          </FieldGroup>
         </form>
       </DialogContent>
     </Dialog>
@@ -730,22 +759,24 @@ export function RulesPanel({ onChanged }: { onChanged(): void }) {
       {(rules.length > 0 || (!loading && error === undefined)) && (
         <div className="kb-rules-list">
           {!loading && error === undefined && (
-            <article className="kb-rule-card kb-rule-system">
-              <div className="kb-rule-head">
+            <Card className="kb-rule-card kb-rule-system" size="sm">
+              <CardHeader className="kb-rule-head">
                 <span className="kb-rule-system-icon" aria-hidden="true">
                   <IconShieldLock size={16} />
                 </span>
-                <span className="kb-rule-system-title">{t('rules.systemOwnerTitle')}</span>
+                <CardTitle className="kb-rule-system-title">{t('rules.systemOwnerTitle')}</CardTitle>
                 <Badge variant="secondary">{t('rules.systemBadge')}</Badge>
-              </div>
-              <p className="kb-rule-system-desc">{t('rules.systemOwnerDesc')}</p>
-            </article>
+              </CardHeader>
+              <CardContent>
+                <p className="kb-rule-system-desc">{t('rules.systemOwnerDesc')}</p>
+              </CardContent>
+            </Card>
           )}
           {rules.map((rule, index) => (
-            <article key={rule.id} className="kb-rule-card">
-              <div className="kb-rule-head">
+            <Card key={rule.id} className="kb-rule-card" size="sm">
+              <CardHeader className="kb-rule-head">
                 <span className="kb-rule-order kb-num">#{index + 1}</span>
-                <span className="kb-rule-id">{rule.id}</span>
+                <CardTitle className="kb-rule-id">{rule.id}</CardTitle>
                 {rule.isOwner === true && <Badge variant="secondary">{t('rules.owner')}</Badge>}
                 <div className="kb-rule-actions">
                   <Button
@@ -787,8 +818,9 @@ export function RulesPanel({ onChanged }: { onChanged(): void }) {
                     {t('actions.delete')}
                   </Button>
                 </div>
-              </div>
-              <div className="kb-rule-grid">
+              </CardHeader>
+              <Separator />
+              <CardContent className="kb-rule-grid">
                 <span>
                   <strong>{t('rules.match')}</strong>
                   {matchSummary(rule.match, t)}
@@ -809,17 +841,19 @@ export function RulesPanel({ onChanged }: { onChanged(): void }) {
                   <strong>{t('rules.manageableKbs')}</strong>
                   {specSummary(canonicalSpec(rule.manageableKbs, mergedKbs), t)}
                 </span>
-              </div>
-            </article>
+              </CardContent>
+            </Card>
           ))}
         </div>
       )}
 
       {!loading && error === undefined && rules.length === 0 && (
-        <Alert>
-          <AlertTitle>{t('rules.emptyTitle')}</AlertTitle>
-          <AlertDescription>{t('rules.emptyWarning')}</AlertDescription>
-        </Alert>
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>{t('rules.emptyTitle')}</EmptyTitle>
+            <EmptyDescription>{t('rules.emptyWarning')}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
       )}
 
       {loading && rules.length === 0 && <p className="kb-muted">{t('common.loading')}</p>}

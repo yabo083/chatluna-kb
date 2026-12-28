@@ -4,18 +4,33 @@ import {
   AlertDescription,
   Badge,
   Button,
+  Card,
+  CardAction,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
   Field,
   FieldLabel,
   Input,
+  Progress,
   Select,
   SelectContent,
   SelectGroup,
   SelectItem,
   SelectTrigger,
-  SelectValue
+  SelectValue,
+  ToggleGroup,
+  ToggleGroupItem
 } from '@chatluna/ui-kit'
 import { useTranslate } from '@chatluna/ui-client/client'
-import { IconLoader2, IconSearch } from '@tabler/icons-react'
+import { IconChevronDown, IconLoader2, IconSearch } from '@tabler/icons-react'
 import { probeKb, searchKb } from './api.ts'
 import { formatInt } from './format.ts'
 import { friendlyErrorMessage } from './friendly-error.ts'
@@ -141,8 +156,8 @@ function HitCard({
 }) {
   const t = useTranslate('kb')
   return (
-    <article className="kb-sp-hit">
-      <div className="kb-sp-hit-head">
+    <Card size="sm" className="kb-sp-hit">
+      <CardHeader className="kb-sp-hit-head">
         <h4 className="kb-sp-hit-title">
           {onOpenDoc === undefined ? (
             <span>{hit.title}</span>
@@ -163,14 +178,16 @@ function HitCard({
             <Badge variant="outline">{t(`multimodalSearch.matchSource.${hit.matchSource}`)}</Badge>
           )}
         </div>
-      </div>
-      {hit.snippet !== '' && <p className="kb-sp-snippet">{hit.snippet}</p>}
-      <ScoreBreakdown
-        hit={hit}
-        rerankDegraded={rerankDegraded}
-        rerankDegradedHint={rerankDegradedHint}
-      />
-    </article>
+      </CardHeader>
+      <CardContent className="kb-sp-hit-body">
+        {hit.snippet !== '' && <p className="kb-sp-snippet">{hit.snippet}</p>}
+        <ScoreBreakdown
+          hit={hit}
+          rerankDegraded={rerankDegraded}
+          rerankDegradedHint={rerankDegradedHint}
+        />
+      </CardContent>
+    </Card>
   )
 }
 
@@ -184,6 +201,9 @@ function TimingBars({ diagnostics }: { diagnostics: KbSearchDiagnostics }) {
         const raw = timings[row.field]
         const value = Number.isFinite(raw) && raw > 0 ? raw : 0
         const width = row.isTotal === true ? (value > 0 ? 100 : 0) : total > 0 ? Math.min(100, (value / total) * 100) : 0
+        const barMax = row.isTotal === true ? 100 : Math.max(1, Math.round(total))
+        const barValue =
+          row.isTotal === true ? width : total > 0 ? Math.min(value, barMax) : 0
         return (
           <div
             key={row.field}
@@ -191,16 +211,13 @@ function TimingBars({ diagnostics }: { diagnostics: KbSearchDiagnostics }) {
             data-total={row.isTotal === true ? 'true' : 'false'}
           >
             <span className="kb-sp-timing-label">{t(row.labelKey)}</span>
-            <span
-              className="kb-sp-timing-track"
-              role="progressbar"
+            <Progress
+              className="kb-sp-timing-progress"
+              value={barValue}
+              max={barMax}
               aria-label={t(row.labelKey)}
-              aria-valuemin={0}
-              aria-valuemax={Math.max(1, Math.round(total))}
-              aria-valuenow={Math.round(value)}
-            >
-              <span className="kb-sp-timing-fill" style={{ width: `${width}%` }} />
-            </span>
+              aria-valuetext={formatMs(value)}
+            />
             <span className="kb-sp-timing-value kb-num">{formatMs(value)}</span>
           </div>
         )
@@ -223,9 +240,9 @@ function SearchSummary({ result }: { result: KbSearchResultView }) {
           ) : (
             <span className="kb-sp-chips">
               {result.terms.map((term, index) => (
-                <span key={`${term}-${index}`} className="kb-sp-chip">
+                <Badge key={`${term}-${index}`} variant="secondary">
                   {term}
-                </span>
+                </Badge>
               ))}
             </span>
           )}
@@ -304,6 +321,7 @@ export function SearchPanel({
   const [result, setResult] = React.useState<KbSearchResultView>()
   const [searchElapsedMs, setSearchElapsedMs] = React.useState<number>()
   const [searchError, setSearchError] = React.useState<string>()
+  const [timingsOpen, setTimingsOpen] = React.useState(true)
   const seqRef = React.useRef(0)
   const abortRef = React.useRef<AbortController | undefined>(undefined)
   const aliveRef = React.useRef(true)
@@ -466,24 +484,26 @@ export function SearchPanel({
             <span className="kb-sp-label" id={`${idBase}-mode-label`}>
               {t('searchPanel.modeLabel')}
             </span>
-            <div
+            <ToggleGroup
               className="kb-sp-modes"
-              role="group"
               aria-labelledby={`${idBase}-mode-label`}
+              size="sm"
+              spacing={0}
+              variant="outline"
+              wrap
+              value={[mode]}
+              disabled={busyNow}
+              onValueChange={(next) => {
+                const picked = next[0]
+                if (picked === 'hybrid' || picked === 'keyword') setMode(picked)
+              }}
             >
               {SEARCH_MODES.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  className="kb-sp-mode"
-                  aria-pressed={mode === item}
-                  disabled={busyNow}
-                  onClick={() => setMode(item)}
-                >
+                <ToggleGroupItem key={item} value={item} disabled={busyNow}>
                   {t(`searchPanel.mode.${item}`)}
-                </button>
+                </ToggleGroupItem>
               ))}
-            </div>
+            </ToggleGroup>
           </div>
 
           <Field>
@@ -596,9 +616,16 @@ export function SearchPanel({
       )}
 
       {probe !== undefined && (
-        <section className="kb-sp-card" aria-label={t('searchPanel.probe.title')}>
-          <div className="kb-sp-card-head">
-            <h3 className="kb-sp-card-title">{t('searchPanel.probe.title')}</h3>
+        <Card
+          size="sm"
+          className="kb-sp-card"
+          role="region"
+          aria-label={t('searchPanel.probe.title')}
+        >
+          <CardHeader className="kb-sp-card-head">
+            <CardTitle className="kb-sp-card-title" role="heading" aria-level={3}>
+              {t('searchPanel.probe.title')}
+            </CardTitle>
             <div className="kb-sp-badges">
               <Badge variant={probe.matched ? 'secondary' : 'outline'}>
                 {probe.matched ? t('searchPanel.probe.matched') : t('searchPanel.probe.missed')}
@@ -610,47 +637,49 @@ export function SearchPanel({
                 <Badge variant="outline">{t(`searchPanel.probe.reason.${probe.reason}`)}</Badge>
               )}
             </div>
-          </div>
-          <dl className="kb-sp-facts">
-            <div className="kb-sp-fact kb-sp-fact-wide">
-              <dt>{t('searchPanel.probe.terms')}</dt>
-              <dd>
-                {probe.terms.length === 0 ? (
-                  <span className="kb-muted">{t('searchPanel.noTerms')}</span>
-                ) : (
-                  <span className="kb-sp-chips">
-                    {probe.terms.map((term, index) => (
-                      <span key={`${term}-${index}`} className="kb-sp-chip">
-                        {term}
-                      </span>
-                    ))}
-                  </span>
-                )}
-              </dd>
-            </div>
-            <div className="kb-sp-fact">
-              <dt>{t('searchPanel.probe.matchedTerms')}</dt>
-              <dd className="kb-num">{formatInt(probe.matchedTerms)}</dd>
-            </div>
-            <div className="kb-sp-fact">
-              <dt>{t('searchPanel.probe.hitCount')}</dt>
-              <dd className="kb-num">{formatInt(probe.hitCount)}</dd>
-            </div>
-            <div className="kb-sp-fact">
-              <dt>{t('searchPanel.probe.score')}</dt>
-              <dd className="kb-num">{formatScore(probe.score)}</dd>
-            </div>
-            <div className="kb-sp-fact">
-              <dt>{t('searchPanel.probe.elapsed')}</dt>
-              <dd className="kb-num">
-                {probeElapsedMs === undefined ? '—' : formatMs(probeElapsedMs)}
-              </dd>
-            </div>
-          </dl>
-          {probe.state === 'warming' && (
-            <p className="kb-sp-note">{t('searchPanel.probe.warmingHint')}</p>
-          )}
-        </section>
+          </CardHeader>
+          <CardContent>
+            <dl className="kb-sp-facts">
+              <div className="kb-sp-fact kb-sp-fact-wide">
+                <dt>{t('searchPanel.probe.terms')}</dt>
+                <dd>
+                  {probe.terms.length === 0 ? (
+                    <span className="kb-muted">{t('searchPanel.noTerms')}</span>
+                  ) : (
+                    <span className="kb-sp-chips">
+                      {probe.terms.map((term, index) => (
+                        <Badge key={`${term}-${index}`} variant="secondary">
+                          {term}
+                        </Badge>
+                      ))}
+                    </span>
+                  )}
+                </dd>
+              </div>
+              <div className="kb-sp-fact">
+                <dt>{t('searchPanel.probe.matchedTerms')}</dt>
+                <dd className="kb-num">{formatInt(probe.matchedTerms)}</dd>
+              </div>
+              <div className="kb-sp-fact">
+                <dt>{t('searchPanel.probe.hitCount')}</dt>
+                <dd className="kb-num">{formatInt(probe.hitCount)}</dd>
+              </div>
+              <div className="kb-sp-fact">
+                <dt>{t('searchPanel.probe.score')}</dt>
+                <dd className="kb-num">{formatScore(probe.score)}</dd>
+              </div>
+              <div className="kb-sp-fact">
+                <dt>{t('searchPanel.probe.elapsed')}</dt>
+                <dd className="kb-num">
+                  {probeElapsedMs === undefined ? '—' : formatMs(probeElapsedMs)}
+                </dd>
+              </div>
+            </dl>
+            {probe.state === 'warming' && (
+              <p className="kb-sp-note">{t('searchPanel.probe.warmingHint')}</p>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {searchError !== undefined && (
@@ -661,9 +690,16 @@ export function SearchPanel({
 
       {result !== undefined && (
         <>
-          <section className="kb-sp-card" aria-label={t('searchPanel.resultTitle')}>
-            <div className="kb-sp-card-head">
-              <h3 className="kb-sp-card-title">{t('searchPanel.resultTitle')}</h3>
+          <Card
+            size="sm"
+            className="kb-sp-card"
+            role="region"
+            aria-label={t('searchPanel.resultTitle')}
+          >
+            <CardHeader className="kb-sp-card-head">
+              <CardTitle className="kb-sp-card-title" role="heading" aria-level={3}>
+                {t('searchPanel.resultTitle')}
+              </CardTitle>
               <div className="kb-sp-badges">
                 <Badge variant="outline">{t(`searchPanel.mode.${result.mode}`)}</Badge>
                 {result.degraded && (
@@ -690,24 +726,60 @@ export function SearchPanel({
                   })}
                 </span>
               </div>
-            </div>
-            <SearchSummary result={result} />
-          </section>
+            </CardHeader>
+            <CardContent>
+              <SearchSummary result={result} />
+            </CardContent>
+          </Card>
 
           {result.diagnostics !== undefined && (
-            <section className="kb-sp-card" aria-label={t('searchPanel.timingsTitle')}>
-              <div className="kb-sp-card-head">
-                <h3 className="kb-sp-card-title">{t('searchPanel.timingsTitle')}</h3>
-              </div>
-              <TimingBars diagnostics={result.diagnostics} />
-            </section>
+            <Card
+              size="sm"
+              className="kb-sp-card"
+              role="region"
+              aria-label={t('searchPanel.timingsTitle')}
+            >
+              <Collapsible
+                className="kb-sp-collapsible"
+                open={timingsOpen}
+                onOpenChange={setTimingsOpen}
+              >
+                <CardHeader className="kb-sp-card-head">
+                  <CardTitle className="kb-sp-card-title" role="heading" aria-level={3}>
+                    {t('searchPanel.timingsTitle')}
+                  </CardTitle>
+                  <CardAction>
+                    <CollapsibleTrigger
+                      render={
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className="kb-sp-collapse-trigger"
+                          aria-label={t('searchPanel.timingsTitle')}
+                        />
+                      }
+                    >
+                      <IconChevronDown size={15} aria-hidden="true" className="kb-sp-chevron" />
+                    </CollapsibleTrigger>
+                  </CardAction>
+                </CardHeader>
+                <CollapsibleContent>
+                  <CardContent>
+                    <TimingBars diagnostics={result.diagnostics} />
+                  </CardContent>
+                </CollapsibleContent>
+              </Collapsible>
+            </Card>
           )}
 
           {result.hits.length === 0 ? (
-            <div className="kb-sp-empty">
-              <strong>{t('searchPanel.empty')}</strong>
-              <span>{t('searchPanel.emptyHint')}</span>
-            </div>
+            <Empty className="kb-sp-empty">
+              <EmptyHeader>
+                <EmptyTitle>{t('searchPanel.empty')}</EmptyTitle>
+                <EmptyDescription>{t('searchPanel.emptyHint')}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
           ) : (
             <div className="kb-sp-hits">
               {result.hits.map((hit) => (

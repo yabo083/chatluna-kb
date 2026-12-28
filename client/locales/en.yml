@@ -557,10 +557,6 @@ settings.eg2.state.offline: Offline
 settings.eg2.state.unknown: Unknown
 settings.eg2.latencyMs: '{value} ms'
 settings.eg2.checkedAt: Last check
-settings.eg2.pending.active: Active
-settings.eg2.pending.queued: Queued
-settings.eg2.pending.pendingDocs: Pending docs
-settings.eg2.pending.recoverQueued: Recovery queued
 settings.eg2.apiKeyState: API key
 settings.eg2.confirmTitle: Enable EG2 multimodal capability
 settings.eg2.confirmBody: 'After enabling, existing knowledge bases need their model updated and vectors rebuilt in developer mode; otherwise they keep using the old vectors. Continue?'
@@ -611,6 +607,7 @@ settings.eg2.singleNodeShort: Single node
 settings.eg2.nodeAShort: Node A · Text
 settings.eg2.nodeBShort: Node B · Multimodal
 settings.eg2.connectionTitle: Node & connection settings
+settings.eg2.topologyPendingSave: Topology changed — save to apply
 settings.eg2.refreshStatus: Refresh status
 settings.eg2.advancedSummary: Threshold, slots, and fallback
 settings.advanced: Advanced parameters
@@ -666,60 +663,10 @@ settings.kbStatus.incompatibleHint: '"Update model and rebuild vectors" first se
 settings.kbStatus.rebuild: Rebuild vectors
 settings.kbStatus.rebuildWithFix: Update model and rebuild vectors
 settings.kbStatus.rebuilding: Rebuilding…
-multimodalSearch.open: Multimodal search
-multimodalSearch.title: Multimodal search
-multimodalSearch.clear: Clear
-multimodalSearch.close: Close and return to the document list
-multimodalSearch.modeLabel: Search mode
-multimodalSearch.mode.text: Text
-multimodalSearch.mode.image: Image
-multimodalSearch.mode.audio: Audio
-multimodalSearch.queryLabel: Search text
-multimodalSearch.queryOptionalLabel: Additional description (optional)
-multimodalSearch.placeholder.text: Enter keywords, e.g. cat sleeping in the sun…
-multimodalSearch.placeholder.image: Describe the image you are looking for (optional)
-multimodalSearch.placeholder.audio: Describe the sound or content you are looking for (optional)
-multimodalSearch.imageFile: Choose image
-multimodalSearch.audioFile: Choose audio
-multimodalSearch.imageFileHint: Supports PNG, JPG/JPEG, WEBP, and GIF, up to 5 MB.
-multimodalSearch.audioFileHint: Supports WAV, MP3, OGG, OPUS, MP4, M4A, FLAC, WEBM, and AAC, up to 10 MB.
-multimodalSearch.selectedFile: 'Selected: {name} ({size})'
-multimodalSearch.queryRequired: Enter search text first
-multimodalSearch.fileRequired: Choose a file to search with
-multimodalSearch.invalidFileType: 'Unsupported file type: images support PNG/JPG/JPEG/WEBP/GIF; audio supports WAV/MP3/OGG/OPUS/MP4/M4A/FLAC/WEBM/AAC'
-multimodalSearch.emptyFile: The file is empty; choose another file
-multimodalSearch.fileTooLarge: 'File is too large; keep it within {limit} MB'
-multimodalSearch.readFailed: Failed to read the file; choose it again
-multimodalSearch.reading: Reading file…
-multimodalSearch.searching: Searching…
-multimodalSearch.submit: Search
-multimodalSearch.failed: 'Search failed: {message}'
-multimodalSearch.hint: Pick text, image, or audio mode to search; results open documents directly.
-multimodalSearch.empty: No matching documents
-multimodalSearch.emptyHint: Try another description, image, or audio clip.
-multimodalSearch.thumbFailed: Thumbnail unavailable
-multimodalSearch.audioUnavailable: Audio source unavailable
 multimodalSearch.matchSource.lexical: Keyword
 multimodalSearch.matchSource.vector: Vector
 multimodalSearch.matchSource.hybrid: Hybrid
 multimodalSearch.matchSource.multimodal_vector: Multimodal vector
-multimodalSearch.needsTranscribe: Needs deep read
-multimodalSearch.confidence.high: High
-multimodalSearch.confidence.medium: Medium
-multimodalSearch.confidence.low: Low
-multimodalSearch.confidenceLabel: Match confidence
-multimodalSearch.confidencePercent: '{percent}%'
-multimodalSearch.transcribe: Deep read
-multimodalSearch.transcribeHint: Transcribe or recognize this document and add it to the text index
-multimodalSearch.transcribing: Queueing…
-multimodalSearch.transcribeQueued: Queued
-multimodalSearch.transcribeFailed: Transcription failed
-multimodalSearch.transcribeError: 'Deep read failed: {message}'
-multimodalSearch.warning.nodeOffline: The multimodal node is offline; fell back to text retrieval. Results may be incomplete.
-multimodalSearch.warning.visionFailed: Failed to recognize the query media; fell back to text retrieval.
-multimodalSearch.warning.unsupported: This knowledge base or configuration does not support multimodal search; check the EG2 switch and index.
-multimodalSearch.warning.textFallback: Multimodal search fell back to text retrieval.
-multimodalSearch.warning.degraded: Vector retrieval is degraded; only available retrieval channels are included.
 onboarding.title: Set up the EG2 multimodal vector engine
 onboarding.description: Install the local vector service, verify the connection, and enable it in three steps. Nothing changes until you save.
 onboarding.stepsLabel: Setup steps

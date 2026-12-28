@@ -1,6 +1,8 @@
 import * as React from 'react'
 import { useSearchParams } from 'react-router'
 import {
+  Badge,
+  Button,
   PageHeader,
   Tabs,
   TabsContent,
@@ -286,8 +288,10 @@ export function KbPage() {
               title={t('title')}
               actions={
                 <div className="kb-head-action-row">
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="sm"
                     className="kb-search-trigger"
                     onClick={() => setSearchOpen(true)}
                     title={`${t('globalSearch.open')} · Ctrl+Alt+K`}
@@ -296,7 +300,7 @@ export function KbPage() {
                     <IconSearch size={15} aria-hidden="true" />
                     <span className="kb-search-trigger-label">{t('globalSearch.label')}</span>
                     <kbd className="kb-search-kbd">Ctrl+Alt+K</kbd>
-                  </button>
+                  </Button>
                 </div>
               }
               />
@@ -306,7 +310,9 @@ export function KbPage() {
                   <TabsTrigger value="permissions">{t('tabs.permissions')}</TabsTrigger>
                   <TabsTrigger value="settings">
                     {t('tabs.settings')}
-                    {engineError !== undefined && <span className="kb-tab-dot" aria-hidden="true" />}
+                    {engineError !== undefined && (
+                      <Badge variant="destructive" className="kb-tab-dot" aria-hidden="true" />
+                    )}
                   </TabsTrigger>
                 </TabsList>
                 {tab === 'knowledge' && !showWorkbench && (

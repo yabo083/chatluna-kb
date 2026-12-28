@@ -2,6 +2,7 @@ import * as React from 'react'
 import {
   Alert,
   AlertDescription,
+  AlertTitle,
   Button,
   Dialog,
   DialogContent,
@@ -180,29 +181,27 @@ export function KbPropertiesDialog({
           )}
           {confirmDelete && (
             <Alert variant="destructive">
+              <AlertTitle>{t('kbProps.deleteConfirm', { name: kb?.name ?? '' })}</AlertTitle>
               <AlertDescription>
-                <div className="kb-banner-body">
-                  <span>{t('kbProps.deleteConfirm', { name: kb?.name ?? '' })}</span>
-                  <div className="kb-inline-actions">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => setConfirmDelete(false)}
-                    >
-                      {t('actions.cancel')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      size="sm"
-                      disabled={busy}
-                      onClick={runDelete}
-                    >
-                      {deleting ? t('kbProps.deleting') : t('kbProps.confirmDelete')}
-                    </Button>
-                  </div>
+                <div className="kb-inline-actions">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setConfirmDelete(false)}
+                  >
+                    {t('actions.cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    disabled={busy}
+                    onClick={runDelete}
+                  >
+                    {deleting ? t('kbProps.deleting') : t('kbProps.confirmDelete')}
+                  </Button>
                 </div>
               </AlertDescription>
             </Alert>

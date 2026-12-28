@@ -2,8 +2,18 @@ import * as React from 'react'
 import {
   Alert,
   AlertDescription,
+  Badge,
   Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Input,
+  Separator,
   Textarea,
   Tooltip,
   TooltipContent,
@@ -159,10 +169,15 @@ function MetaStatusBadge({ status, error }: { status: KbAssetVisionStatus; error
   return (
     <Tooltip>
       <TooltipTrigger render={<span className="kb-tooltip-anchor" />}>
-        <span className="kb-meta-status" data-status={visualStatus} data-transcribe-status={status}>
+        <Badge
+          variant="outline"
+          className="kb-meta-status"
+          data-status={visualStatus}
+          data-transcribe-status={status}
+        >
           <span className="kb-meta-status-dot" aria-hidden="true" />
           {t(`multimodal.status.${status}`)}
-        </span>
+        </Badge>
       </TooltipTrigger>
       <TooltipContent>{hint}</TooltipContent>
     </Tooltip>
@@ -172,18 +187,21 @@ function MetaStatusBadge({ status, error }: { status: KbAssetVisionStatus; error
 function MetaNoticeView({ notice, onRefresh }: { notice: MetaNotice; onRefresh(): void }) {
   const t = useTranslate('kb')
   return (
-    <div
+    <Alert
+      variant={notice.tone === 'error' ? 'destructive' : 'default'}
       className="kb-meta-notice"
       data-tone={notice.tone}
       role={notice.tone === 'error' ? 'alert' : 'status'}
     >
-      <span className="kb-meta-notice-text">{notice.message}</span>
-      {notice.refresh === true && (
-        <Button variant="ghost" size="sm" onClick={onRefresh}>
-          {t('actions.refresh')}
-        </Button>
-      )}
-    </div>
+      <AlertDescription className="kb-meta-notice-line">
+        <span className="kb-meta-notice-text">{notice.message}</span>
+        {notice.refresh === true && (
+          <Button variant="ghost" size="sm" onClick={onRefresh}>
+            {t('actions.refresh')}
+          </Button>
+        )}
+      </AlertDescription>
+    </Alert>
   )
 }
 
@@ -591,14 +609,15 @@ function AssetStatusBadge({ asset, hasMeta }: { asset: KbAssetView; hasMeta: boo
     return (
       <Tooltip>
         <TooltipTrigger render={<span className="kb-tooltip-anchor" />}>
-          <span
+          <Badge
+            variant="outline"
             className="kb-meta-status"
             data-status="neutral"
             data-asset-status={hasMeta ? 'described-no-blob' : 'no-blob'}
           >
             <span className="kb-meta-status-dot" aria-hidden="true" />
             {hasMeta ? t('multimodal.status.describedNoBlob') : t('multimodal.status.noBlob')}
-          </span>
+          </Badge>
         </TooltipTrigger>
         <TooltipContent>{hint}</TooltipContent>
       </Tooltip>
@@ -627,7 +646,7 @@ function InlineAssetCard({
   const alt = description.trim() !== '' ? description : asset.fileName
   const hasMeta = description.trim() !== '' || asset.ocrText.trim() !== ''
   return (
-    <article className="kb-asset-card" data-asset-kind={kind}>
+    <Card size="sm" className="kb-asset-card" data-asset-kind={kind}>
       <div className="kb-asset-card-media">
         <AssetThumb
           kbId={kbId}
@@ -642,7 +661,7 @@ function InlineAssetCard({
           {asset.fileName}
         </span>
       </div>
-      <div className="kb-asset-card-body">
+      <CardContent className="kb-asset-card-body">
         <header className="kb-asset-card-head">
           <AssetStatusBadge asset={asset} hasMeta={hasMeta} />
           {asset.describeSource !== '' && (
@@ -669,8 +688,8 @@ function InlineAssetCard({
             onRefresh={onRefresh}
           />
         )}
-      </div>
-    </article>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -691,37 +710,40 @@ export function InlineAssetsPanel({
     ? t('multimodal.assetsSummaryExpanded', { count: assets.length })
     : t('multimodal.assetsSummary', { count: assets.length })
   return (
-    <section
-      className="kb-asset-panel"
-      data-expanded={expanded ? 'true' : 'false'}
-      aria-label={t('multimodal.assetsTitle')}
-    >
-      <button
-        type="button"
-        className="kb-asset-summary"
-        aria-expanded={expanded}
-        aria-controls={listId}
-        title={summary}
-        onClick={() => setExpanded((value) => !value)}
-      >
-        <IconPhoto size={15} aria-hidden="true" />
-        <span className="kb-asset-summary-text">{summary}</span>
-        <IconChevronDown size={15} aria-hidden="true" className="kb-asset-summary-chevron" />
-      </button>
-      <div className="kb-asset-expanded" id={listId} hidden={!expanded}>
-        <header className="kb-asset-panel-head">
-          <h3 className="kb-asset-panel-title">
-            <span>{t('multimodal.assetsTitle')}</span>
-            <span className="kb-num">{assets.length}</span>
-          </h3>
-          <p className="kb-asset-panel-hint">{t('multimodal.assetsHint')}</p>
-        </header>
-        <div className="kb-asset-list">
-          {assets.map((asset) => (
-            <InlineAssetCard key={asset.id} kbId={kbId} asset={asset} onRefresh={onRefresh} />
-          ))}
-        </div>
-      </div>
+    <section className="kb-asset-panel" aria-label={t('multimodal.assetsTitle')}>
+      <Collapsible className="kb-asset-collapsible" open={expanded} onOpenChange={setExpanded}>
+        <CollapsibleTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="kb-asset-summary"
+              title={summary}
+            />
+          }
+        >
+          <IconPhoto size={15} aria-hidden="true" />
+          <span className="kb-asset-summary-text">{summary}</span>
+          <IconChevronDown size={15} aria-hidden="true" className="kb-asset-summary-chevron" />
+        </CollapsibleTrigger>
+        <CollapsibleContent id={listId} className="kb-asset-expanded">
+          <header className="kb-asset-panel-head">
+            <h3 className="kb-asset-panel-title">
+              <span>{t('multimodal.assetsTitle')}</span>
+              <Badge variant="secondary" className="kb-num">
+                {assets.length}
+              </Badge>
+            </h3>
+            <p className="kb-asset-panel-hint">{t('multimodal.assetsHint')}</p>
+          </header>
+          <div className="kb-asset-list">
+            {assets.map((asset) => (
+              <InlineAssetCard key={asset.id} kbId={kbId} asset={asset} onRefresh={onRefresh} />
+            ))}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   )
 }
@@ -749,11 +771,18 @@ export function ImageDocumentPanel({
   const hasError = error !== undefined && error.trim() !== ''
 
   return (
-    <section className="kb-multimodal-panel" aria-label={t('multimodal.imageTitle')}>
-      <header className="kb-multimodal-head">
+    <Card
+      size="sm"
+      className="kb-multimodal-panel"
+      role="region"
+      aria-label={t('multimodal.imageTitle')}
+    >
+      <CardHeader className="kb-multimodal-head">
         <div className="kb-multimodal-title-row">
           <IconPhoto size={16} aria-hidden="true" />
-          <h3 className="kb-multimodal-title">{t('multimodal.imageTitle')}</h3>
+          <CardTitle className="kb-multimodal-title" role="heading" aria-level={3}>
+            {t('multimodal.imageTitle')}
+          </CardTitle>
           <MetaStatusBadge status={visionStatus} error={error} />
           {vision !== null && (
             <span className="kb-muted kb-multimodal-source">
@@ -762,35 +791,38 @@ export function ImageDocumentPanel({
             </span>
           )}
         </div>
-        <p className="kb-multimodal-hint">{t('multimodal.imageHint')}</p>
-      </header>
-      {hasError && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            {t('multimodal.lastError')}: {error}
-          </AlertDescription>
-        </Alert>
-      )}
-      {visionStatus === 'pending' && (
-        <p className="kb-meta-pending-note" role="status">
-          {t('multimodal.pending')}
-        </p>
-      )}
-      {visionStatus === 'none' && (
-        <p className="kb-meta-pending-note" role="status">
-          {t('multimodal.noDescription')}
-        </p>
-      )}
-      <ImageMetaEditor
-        docId={doc.id}
-        description={description}
-        ocrText={ocrText}
-        tags={tags}
-        layout="full"
-        allowRecognize
-        onRefresh={onRefresh}
-      />
-    </section>
+        <CardDescription className="kb-multimodal-hint">{t('multimodal.imageHint')}</CardDescription>
+      </CardHeader>
+      <Separator />
+      <CardContent className="kb-multimodal-body">
+        {hasError && (
+          <Alert variant="destructive">
+            <AlertDescription>
+              {t('multimodal.lastError')}: {error}
+            </AlertDescription>
+          </Alert>
+        )}
+        {visionStatus === 'pending' && (
+          <p className="kb-meta-pending-note" role="status">
+            {t('multimodal.pending')}
+          </p>
+        )}
+        {visionStatus === 'none' && (
+          <p className="kb-meta-pending-note" role="status">
+            {t('multimodal.noDescription')}
+          </p>
+        )}
+        <ImageMetaEditor
+          docId={doc.id}
+          description={description}
+          ocrText={ocrText}
+          tags={tags}
+          layout="full"
+          allowRecognize
+          onRefresh={onRefresh}
+        />
+      </CardContent>
+    </Card>
   )
 }
 
@@ -847,10 +879,17 @@ export function AudioDocumentPanel({
   const hasError = error !== undefined && error.trim() !== ''
 
   return (
-    <section className="kb-multimodal-panel kb-audio-panel" aria-label={t('multimodal.audioTitle')}>
-      <header className="kb-multimodal-head">
+    <Card
+      size="sm"
+      className="kb-multimodal-panel kb-audio-panel"
+      role="region"
+      aria-label={t('multimodal.audioTitle')}
+    >
+      <CardHeader className="kb-multimodal-head">
         <div className="kb-multimodal-title-row">
-          <h3 className="kb-multimodal-title">{t('multimodal.audioTitle')}</h3>
+          <CardTitle className="kb-multimodal-title" role="heading" aria-level={3}>
+            {t('multimodal.audioTitle')}
+          </CardTitle>
           <MetaStatusBadge status={audioStatus} error={error} />
           {audio !== null && (
             <span className="kb-muted kb-multimodal-source">
@@ -859,43 +898,46 @@ export function AudioDocumentPanel({
             </span>
           )}
         </div>
-        <p className="kb-multimodal-hint">{t('multimodal.audioHint')}</p>
-      </header>
-      {hasError && (
-        <Alert variant="destructive">
-          <AlertDescription>
-            {t('multimodal.lastError')}: {error}
-          </AlertDescription>
-        </Alert>
-      )}
-      <div className="kb-audio-player-box">
-        {!hasBlob || missing ? (
-          <p className="kb-meta-pending-note" role="status">
-            {t('multimodal.audioMissing')}
-          </p>
-        ) : src === undefined ? (
-          <p className="kb-muted" role="status">
-            {t('multimodal.audioLoading')}
-          </p>
-        ) : (
-          <audio
-            className="kb-audio-player"
-            controls
-            preload="metadata"
-            src={src}
-            aria-label={t('multimodal.audioPlayerLabel', { title: doc.title })}
-          >
-            {t('multimodal.audioUnsupported')}
-          </audio>
+        <CardDescription className="kb-multimodal-hint">{t('multimodal.audioHint')}</CardDescription>
+      </CardHeader>
+      <Separator />
+      <CardContent className="kb-multimodal-body">
+        {hasError && (
+          <Alert variant="destructive">
+            <AlertDescription>
+              {t('multimodal.lastError')}: {error}
+            </AlertDescription>
+          </Alert>
         )}
-      </div>
-      <AudioMetaEditor
-        docId={doc.id}
-        transcript={transcript}
-        summary={summary}
-        tags={tags}
-        onRefresh={onRefresh}
-      />
-    </section>
+        <div className="kb-audio-player-box">
+          {!hasBlob || missing ? (
+            <p className="kb-meta-pending-note" role="status">
+              {t('multimodal.audioMissing')}
+            </p>
+          ) : src === undefined ? (
+            <p className="kb-muted" role="status">
+              {t('multimodal.audioLoading')}
+            </p>
+          ) : (
+            <audio
+              className="kb-audio-player"
+              controls
+              preload="metadata"
+              src={src}
+              aria-label={t('multimodal.audioPlayerLabel', { title: doc.title })}
+            >
+              {t('multimodal.audioUnsupported')}
+            </audio>
+          )}
+        </div>
+        <AudioMetaEditor
+          docId={doc.id}
+          transcript={transcript}
+          summary={summary}
+          tags={tags}
+          onRefresh={onRefresh}
+        />
+      </CardContent>
+    </Card>
   )
 }
