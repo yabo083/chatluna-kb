@@ -6,9 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-- Waiting on upstream ChatLuna v2 infrastructure:
-  - Persistent full-text search service (`ctx.fulltext`, [v2-mirror#1134](https://github.com/ChatLunaLab/v2-mirror/issues/1134)) to replace in-memory BM25 cache for 10k–50k+ document scale.
-  - Structured pushdown `filter` & `stats(ns)` on `@chatluna/vector` ([v2-mirror#1135](https://github.com/ChatLunaLab/v2-mirror/issues/1135)).
+- Aligning host model bindings (`@embed` / `@rerank` / `@vision` / `@listen`) with upcoming ChatLuna v2 Cordis AI/Provider services ([v2-mirror#1133](https://github.com/ChatLunaLab/v2-mirror/issues/1133)) and framework media compression ([v2-mirror#1131](https://github.com/ChatLunaLab/v2-mirror/issues/1131)).
+
+## [3.0.0] - 2026-12-28 - Native Persistent Fulltext, Mature Parsers & 8-Layer Architecture
+
+### Added
+- **Native Persistent Fulltext (`@chatluna/vector` v1.2 / `luna-vdb` `LFS1`)**: Dedicated `kb-ft:<kbId>` fulltext namespaces decoupled from dense vectors, eliminating in-memory V8 BM25 heap residency (`0` cached chunks in V8 heap, `-44%` worker RSS vs `3.0.0-alpha.4`, cold Obsidian reload `5,007 ms → 0.39 ms`).
+- **Declarative Vector Pre-Filter Pushdown & Zero-Wake Drift Observability**: Native structured `VectorFilter` pushdown for folder/kind/tags/validity with full legacy-vector compatibility, plus zero-wake `GET /api/kb/metrics` namespace drift & disk telemetry.
+- **Simplified Settings UI & EG2 Single/Dual-Node Topology**: Streamlined Vector & Retrieval settings with explicit single-node / dual-node EG2 topology switching, live probe telemetry, and automatic offline/online pending recovery.
+- **Automated Full-`src/` Architecture Guard (`test/architecture-boundaries.test.mjs`)**: Zero runtime circular dependencies, strict 8-layer one-way DAG enforcement, `src/` root hygiene, and single write-transaction enforcement (`531/531` tests pass, real `tsc --noEmit` 0 errors).
+
+### Changed
+- **Mature Format Parsers**: Replaced hand-rolled HTML, XML, entity, and EML parsers with industry-standard `htmlparser2`, `saxes`, `entities`, and `postal-mime` while keeping zero native C++ build dependencies.
+- **8-Layer Mini Search Engine + Data Pipeline Architecture**: Reorganized the entire `src/` tree into strict one-way layers (`http/`, `tools/`, `media/`, `search/`, `document/`, `index/`, `runtime/`, `infra/`), consolidated all chunk/doc/index commits onto a single shared write transaction primitive (`src/document/write-tx.ts`), and slimmed `src/service.ts` from `14,895` lines to a `586`-line thin facade.
+- **Startup & Queue Hardening**: Deferred idle index warmup to Cordis `ready` event to avoid plugin-load races with `@chatluna/vector-luna`; unified bounded coalescing queues (`KeyedCoalescingQueue`).
+
+### Removed
+- Permanently removed all legacy `0.5.x` Go sidecar / WeKnora Lite / Docker dependencies.
 
 ## [3.0.0-alpha.4] - 2026-12-24 - Documentation & Marketplace Metadata
 

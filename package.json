@@ -1,6 +1,6 @@
 {
   "name": "chatluna-plugin-kb",
-  "version": "3.0.0-alpha.4",
+  "version": "3.0.0",
   "description": "ChatLuna v2 原生私人知识库插件（v3）：多格式 Worker 解析、混合 BM25 + 向量召回、EG2 多模态检索与完整 WebUI 工作台",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -109,6 +109,17 @@
       ]
     },
     "changelog": {
+      "3.0.0": {
+        "date": "2026-12-28",
+        "summary": {
+          "zh": "v3.0.0 正式版：原生持久化全文引擎、主流解析器升级与整仓 8 层架构重构",
+          "en": "v3.0.0 GA: Native persistent fulltext, mature parsers & 8-layer architecture"
+        },
+        "body": {
+          "zh": "- **原生持久化全文与零唤醒观测**：接入 `@chatluna/vector` v1.2（`luna-vdb` `LFS1` 持久化全文段）与声明式结构化向量预过滤；8,683 分块生产库重启冷加载从 `5,007 ms` 降至 `0.39 ms`，V8 堆 BM25 缓存降至 `0 MB`，Worker 常驻内存下降 `44%`，4/4 库零唤醒漂移校验 `drift = 0`。\n- **EG2 拓扑与极简设置页**：支持单节点/双节点 EG2 显式切换与离线队列自动恢复，精简向量与检索设置界面。\n- **主流解析器替换自造轮子**：使用 `htmlparser2`、`saxes`、`entities`、`postal-mime` 替代手写 HTML/XML/邮件解析器，保持零 C++ 原生编译依赖。\n- **整仓 8 层单向 DAG 重构**：收敛为 `http / tools / media / search / document / index / runtime / infra` 严格无环分层与唯一文档写事务原语（`document/write-tx.ts`），`service.ts` 瘦身为 586 行薄门面，全量 531 项单测与真实 `tsc` 零错通过。",
+          "en": "- **Native Persistent Fulltext & Zero-Wake Observability**: Wired `@chatluna/vector` v1.2 (`luna-vdb` `LFS1`) persistent fulltext + structured vector pre-filter pushdown; cut 8,683-chunk cold load from `5,007 ms` to `0.39 ms`, eliminated V8 BM25 heap cache (`-44%` worker RSS), and added zero-wake namespace drift metrics.\n- **EG2 Topology & Streamlined Settings**: Added single/dual-node EG2 topology controls with automatic offline recovery and cleaner settings UX.\n- **Industry-Standard Parsers**: Replaced custom HTML/XML/entity/EML parsers with `htmlparser2`, `saxes`, `entities`, and `postal-mime` (zero native C++ deps).\n- **8-Layer One-Way DAG Architecture**: Refactored entire `src/` into strict acyclic domain layers with a single shared document write transaction primitive (`document/write-tx.ts`), a 586-line thin `service.ts` facade, 531/531 passing tests, and zero `tsc` errors."
+        }
+      },
       "3.0.0-alpha.4": {
         "date": "2026-12-24",
         "summary": {
