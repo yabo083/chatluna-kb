@@ -82,12 +82,12 @@ registerHooks({
   }
 })
 
-const { registerKbRoutes } = await import('../src/routes.ts')
-const { buildKbTools } = await import('../src/tools.ts')
-const { InvalidArgumentError, PermissionError } = await import('../src/policy/acl.ts')
-const { SecurityError } = await import('../src/security.ts')
-const { specIncludes } = await import('../src/policy/scope.ts')
-const { validateScopeRules } = await import('../src/policy/rules.ts')
+const { registerKbRoutes } = await import('../src/http/routes.ts')
+const { buildKbTools } = await import('../src/tools/index.ts')
+const { InvalidArgumentError, PermissionError } = await import('../src/infra/policy/acl.ts')
+const { SecurityError } = await import('../src/infra/security.ts')
+const { specIncludes } = await import('../src/infra/policy/scope.ts')
+const { validateScopeRules } = await import('../src/infra/policy/rules.ts')
 
 const KB_REFS = {
   kb1: { id: 'kb1', name: 'KB One' },

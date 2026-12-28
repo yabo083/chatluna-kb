@@ -706,6 +706,7 @@ export function Eg2OnboardingDialog({
     const input: KbEg2TestRequest = { topology }
     input.textUrl = textUrl.trim()
     if (topology === 'dual') input.multimodalUrl = multimodalUrl.trim()
+    else if (scenario === 'light-text') input.requireMultimodal = false
     const typedKey = apiKey.trim()
     if (typedKey !== '') input.apiKey = typedKey
     const seq = testSeqRef.current + 1
@@ -760,6 +761,7 @@ export function Eg2OnboardingDialog({
       eg2TextUrl: textUrl.trim()
     }
     if (topology === 'dual') patch.eg2MultimodalUrl = multimodalUrl.trim()
+    if (scenario === 'light-text') patch.eg2DirectMultimodalIndex = false
     const typedKey = apiKey.trim()
     if (typedKey !== '') patch.eg2ApiKey = typedKey
     const shouldSync = consent

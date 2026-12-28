@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { KbJobManager } from '../src/job-manager.ts'
+import { KbJobManager } from '../src/runtime/job-manager.ts'
 
 function deferred() {
   let resolve

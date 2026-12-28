@@ -23,9 +23,9 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, wri
 import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { buildContextPrefix, countChars } from '../src/chunker.ts'
-import { normalizeFolderPath } from '../src/folder-path.ts'
-import { extensionOf, fileTypeOfExtension, mimeForExtension } from '../src/security.ts'
+import { buildContextPrefix, countChars } from '../src/infra/chunker.ts'
+import { normalizeFolderPath } from '../src/infra/folder-path.ts'
+import { extensionOf, fileTypeOfExtension, mimeForExtension } from '../src/infra/security.ts'
 
 const MAX_EMBEDDED_FILE_BYTES = 50 * 1024 * 1024
 const NON_READER_CHUNK_TYPES = new Set(['parent_text', 'image_caption'])

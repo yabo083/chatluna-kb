@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chunkDocument, countChars } from '../src/chunker.ts'
+import { chunkDocument, countChars } from '../src/infra/chunker.ts'
 
 function sourceLinesPresent(source, chunks) {
   const present = new Set()

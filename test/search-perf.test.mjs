@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import {
   KbService,
   MAX_CACHED_KB_INDEXES,
@@ -13,7 +13,7 @@ import {
   vectorItemId,
   vectorNamespace
 } from '../src/service.ts'
-import { buildTextVectorPayload, buildTextVectorPayloadFrom } from '../src/vector-sync.ts'
+import { buildTextVectorPayload, buildTextVectorPayloadFrom } from '../src/index/vector-sync.ts'
 
 class MemoryDb {
   tables = new Map()
@@ -393,15 +393,15 @@ test('idle warmup stops at the KB count and chunk budgets without self-eviction'
     const byCount = newService(env, { maxCachedKbIndexes: 2 })
     try {
       byCount.scheduleIdleWarmup()
-      await waitFor(() => byCount.indexCache.has('kb-1') && byCount.indexCache.has('kb-2'), 3000)
+      await waitFor(() => byCount.index.bm25.indexCache.has('kb-1') && byCount.index.bm25.indexCache.has('kb-2'), 3000)
       await new Promise((resolve) => setTimeout(resolve, 80))
       let stats = byCount.getBm25CacheStats()
       assert.equal(stats.cachedKbs, 2)
       assert.deepEqual(stats.entries.map((entry) => entry.kbId), ['kb-1', 'kb-2'])
       assert.equal(stats.evictions, 0)
-      assert.equal(byCount.indexCache.has('kb-3'), false)
-      assert.equal(byCount.indexCache.has('kb-4'), false)
-      assert.equal(byCount.indexCache.has('kb-5'), false)
+      assert.equal(byCount.index.bm25.indexCache.has('kb-3'), false)
+      assert.equal(byCount.index.bm25.indexCache.has('kb-4'), false)
+      assert.equal(byCount.index.bm25.indexCache.has('kb-5'), false)
     } finally {
       byCount.dispose()
     }
@@ -409,15 +409,15 @@ test('idle warmup stops at the KB count and chunk budgets without self-eviction'
     const byChunks = newService(env, { maxCachedTotalChunks: 2 })
     try {
       byChunks.scheduleIdleWarmup()
-      await waitFor(() => byChunks.indexCache.has('kb-1') && byChunks.indexCache.has('kb-2'), 3000)
+      await waitFor(() => byChunks.index.bm25.indexCache.has('kb-1') && byChunks.index.bm25.indexCache.has('kb-2'), 3000)
       await new Promise((resolve) => setTimeout(resolve, 80))
       const stats = byChunks.getBm25CacheStats()
       assert.equal(stats.cachedKbs, 2)
       assert.equal(stats.totalChunks, 2)
       assert.equal(stats.evictions, 0)
       assert.deepEqual(stats.entries.map((entry) => entry.kbId), ['kb-1', 'kb-2'])
-      assert.equal(byChunks.indexCache.has('kb-3'), false)
-      assert.equal(byChunks.indexCache.has('kb-4'), false)
+      assert.equal(byChunks.index.bm25.indexCache.has('kb-3'), false)
+      assert.equal(byChunks.index.bm25.indexCache.has('kb-4'), false)
     } finally {
       byChunks.dispose()
     }
@@ -436,17 +436,17 @@ test('idle warmup stops at the KB count and chunk budgets without self-eviction'
       afterFailure.scheduleIdleWarmup()
       await waitFor(
         () =>
-          afterFailure.indexCache.has('kb-1') &&
-          afterFailure.indexCache.has('kb-3') &&
-          afterFailure.indexCache.has('kb-4') &&
-          afterFailure.indexCache.has('kb-5'),
+          afterFailure.index.bm25.indexCache.has('kb-1') &&
+          afterFailure.index.bm25.indexCache.has('kb-3') &&
+          afterFailure.index.bm25.indexCache.has('kb-4') &&
+          afterFailure.index.bm25.indexCache.has('kb-5'),
         3000
       )
       await new Promise((resolve) => setTimeout(resolve, 80))
       const stats = afterFailure.getBm25CacheStats()
       assert.equal(stats.cachedKbs, 4)
       assert.deepEqual(stats.entries.map((entry) => entry.kbId), ['kb-1', 'kb-3', 'kb-4', 'kb-5'])
-      assert.equal(afterFailure.indexCache.has('kb-2'), false)
+      assert.equal(afterFailure.index.bm25.indexCache.has('kb-2'), false)
       assert.equal(stats.evictions, 0)
     } finally {
       env.store.listChunksForKb = originalListChunks
@@ -543,6 +543,7 @@ test('vector payloads carry compact optional filter fields and actual upserts st
     effectiveUntil: '2026-03-01',
     kind: 'text',
     folder: 'Docs/API',
+    folderAncestors: ['Docs', 'Docs/API'],
     tags: ['api', 'v1']
   })
   const textPayload = buildTextVectorPayload(richRow, { chunk_index: 3 })

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { TranscribeQueue } from '../src/transcribe-queue.ts'
+import { TranscribeQueue } from '../src/media/transcribe-queue.ts'
 
 function deferred() {
   let resolve

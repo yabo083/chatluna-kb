@@ -314,18 +314,26 @@ function useEg2Status(enabled: boolean): {
   return { status, loading, error, probing, refresh, probe }
 }
 
+function shortEndpoint(url: string, fallback: string): string {
+  const trimmed = url.trim()
+  if (trimmed === '') return fallback
+  return trimmed.replace(/^https?:\/\//u, '').replace(/\/+$/u, '')
+}
+
 function Disclosure({
   id,
   title,
   summary,
+  defaultOpen = false,
   children
 }: {
   id: string
   title: string
   summary: string
+  defaultOpen?: boolean
   children: React.ReactNode
 }) {
-  const [open, setOpen] = React.useState(false)
+  const [open, setOpen] = React.useState(defaultOpen)
   return (
     <div className="kb-settings-disclosure" data-open={open ? 'true' : 'false'}>
       <button
@@ -443,15 +451,13 @@ function EngineLiveSummary({
   )
 }
 
-function Eg2NodeCard({
-  title,
-  hint,
+function Eg2NodePill({
+  label,
   node,
   now,
   showCooldown
 }: {
-  title: string
-  hint: string
+  label: string
   node: KbEg2NodeStatusView
   now: number
   showCooldown: boolean
@@ -464,43 +470,26 @@ function Eg2NodeCard({
     showCooldown && cooldownUntil !== null && cooldownUntil > now
       ? Math.ceil((cooldownUntil - now) / 1000)
       : 0
+  const checkedTitle =
+    typeof node.checkedAt === 'number' && Number.isFinite(node.checkedAt) && node.checkedAt > 0
+      ? `${t('settings.eg2.checkedAt')}: ${formatTime(node.checkedAt)}`
+      : undefined
   return (
-    <div className="kb-eg2-node" data-state={state}>
-      <div className="kb-eg2-node-head">
-        <h4 className="kb-eg2-node-title">{title}</h4>
-        <span className="kb-eg2-badge" data-tone={tone} role="status">
-          <span className="kb-status-dot" data-tone={tone} aria-hidden="true" />
-          <span>{t(`settings.eg2.state.${state}`)}</span>
+    <span className="kb-eg2-node-pill" data-state={state} title={checkedTitle} role="status">
+      <span className="kb-status-dot" data-tone={tone} aria-hidden="true" />
+      <span className="kb-eg2-node-pill-name">{label}</span>
+      <span className="kb-eg2-node-pill-state">{t(`settings.eg2.state.${state}`)}</span>
+      {typeof node.latencyMs === 'number' && Number.isFinite(node.latencyMs) && (
+        <span className="kb-eg2-node-pill-meta kb-num">
+          {t('settings.eg2.latencyMs', { value: Math.round(node.latencyMs) })}
         </span>
-      </div>
-      <p className="kb-engine-hint">{hint}</p>
-      <dl className="kb-eg2-facts">
-        <div>
-          <dt>{t('settings.eg2.latency')}</dt>
-          <dd className="kb-num">
-            {typeof node.latencyMs === 'number' && Number.isFinite(node.latencyMs)
-              ? t('settings.eg2.latencyMs', { value: node.latencyMs })
-              : '—'}
-          </dd>
-        </div>
-        <div>
-          <dt>{t('settings.eg2.checkedAt')}</dt>
-          <dd>
-            {typeof node.checkedAt === 'number' && Number.isFinite(node.checkedAt) && node.checkedAt > 0
-              ? formatTime(node.checkedAt)
-              : '—'}
-          </dd>
-        </div>
-      </dl>
-      {cooldownRemaining > 0 && cooldownUntil !== null && (
-        <p className="kb-eg2-cooldown" role="status">
-          {t('settings.eg2.cooldown', {
-            seconds: cooldownRemaining,
-            time: formatTime(cooldownUntil)
-          })}
-        </p>
       )}
-    </div>
+      {cooldownRemaining > 0 && (
+        <span className="kb-eg2-node-pill-cooldown kb-num">
+          {t('metrics.eg2.cooldownRemaining', { seconds: cooldownRemaining })}
+        </span>
+      )}
+    </span>
   )
 }
 
@@ -679,10 +668,18 @@ export function KbSettingsPanel({
     }
   }, [])
 
+  const hasActiveCooldown =
+    form?.vectorEngineMode === 'eg2' &&
+    eg2.status?.nodeB.cooldownUntil !== null &&
+    eg2.status?.nodeB.cooldownUntil !== undefined &&
+    eg2.status.nodeB.cooldownUntil > now
+
   React.useEffect(() => {
+    if (!hasActiveCooldown) return
+    setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), EG2_COUNTDOWN_TICK_MS)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [hasActiveCooldown])
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -880,6 +877,8 @@ export function KbSettingsPanel({
     if (form.eg2Topology === 'dual') {
       const multimodalUrl = form.eg2MultimodalUrl.trim()
       if (multimodalUrl !== '') input.multimodalUrl = multimodalUrl
+    } else if (!form.eg2DirectMultimodalIndex) {
+      input.requireMultimodal = false
     }
     if (!form.eg2ApiKeyClear) {
       const apiKey = form.eg2ApiKey.trim()
@@ -991,6 +990,111 @@ export function KbSettingsPanel({
     : t('settings.vectorAutoSummaryOff')
   const status = eg2.status
   const singleTopology = form.eg2Topology === 'single'
+  const frameworkAligned = engine?.frameworkEmbedAligned === true
+  const eg2ConnectionSummary = singleTopology
+    ? `${t('settings.topology.singleShort')} · ${shortEndpoint(form.eg2TextUrl, '127.0.0.1:18089')}`
+    : `${t('settings.topology.dualShort')} · ${shortEndpoint(form.eg2TextUrl, '127.0.0.1:18089')} + ${shortEndpoint(form.eg2MultimodalUrl, 'Node B')}`
+  const hasEg2Pending =
+    status !== undefined &&
+    (status.pending.active > 0 ||
+      status.pending.queued > 0 ||
+      status.pending.pendingDocs > 0 ||
+      status.pending.recoverQueued)
+  const renderSyncRow = () => (
+    <div className="kb-eg2-sync-row">
+      <div className="kb-settings-dev-text">
+        <span className="kb-settings-switch-label">{t('settings.sync.title')}</span>
+        <p className="kb-settings-dev-hint" id="kb-settings-sync-hint">
+          {dirty ? t('settings.sync.dirtyHint') : t('settings.sync.hint')}
+        </p>
+      </div>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={busy || syncing || dirty}
+        title={dirty ? t('settings.sync.dirtyHint') : t('settings.sync.button')}
+        aria-describedby="kb-settings-sync-hint"
+        onClick={() => {
+          if (dirty) return
+          setSyncConfirmOpen(true)
+        }}
+      >
+        {syncing ? (
+          <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
+        ) : (
+          <IconRefresh size={14} aria-hidden="true" />
+        )}
+        <span>{syncing ? t('settings.sync.syncing') : t('settings.sync.button')}</span>
+      </Button>
+    </div>
+  )
+  const renderVectorAutoControls = () => (
+    <>
+      <SettingSwitch
+        label={t('settings.vectorAutoEnabled')}
+        hint={t('settings.vectorAutoHint')}
+        checked={form.vectorAutoEnabled}
+        disabled={busy}
+        onChange={(checked) => patchForm({ vectorAutoEnabled: checked })}
+      />
+      <div className="kb-settings-fields">
+        <Field>
+          <FieldLabel htmlFor="kb-settings-vector-docs">{t('settings.vectorDocsThreshold')}</FieldLabel>
+          <Input
+            id="kb-settings-vector-docs"
+            type="number"
+            min={0}
+            step={1}
+            inputMode="numeric"
+            value={form.vectorDocsThreshold}
+            disabled={busy}
+            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+              patchForm({ vectorDocsThreshold: event.target.value })
+            }
+          />
+          <p className="kb-engine-hint">{t('settings.vectorDocsThresholdHint')}</p>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="kb-settings-vector-chars">{t('settings.vectorCharsThreshold')}</FieldLabel>
+          <Input
+            id="kb-settings-vector-chars"
+            type="number"
+            min={0}
+            step={1}
+            inputMode="numeric"
+            value={form.vectorCharsThreshold}
+            disabled={busy}
+            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+              patchForm({ vectorCharsThreshold: event.target.value })
+            }
+          />
+          <p className="kb-engine-hint">{t('settings.vectorCharsThresholdHint')}</p>
+        </Field>
+      </div>
+      <p className="kb-engine-hint">{t('settings.vectorLazyHint')}</p>
+      {eg2ThresholdTip && (
+        <div className="kb-settings-tip">
+          <span>{t('settings.vectorAutoEg2Tip')}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() =>
+              patchForm({
+                vectorAutoEnabled: true,
+                vectorDocsThreshold: '0',
+                vectorCharsThreshold: '0'
+              })
+            }
+          >
+            {t('settings.vectorAutoEnableAll')}
+          </Button>
+        </div>
+      )}
+    </>
+  )
   const showOnboardingGuide =
     form.vectorEngineMode === 'eg2' ||
     (form.vectorEngineMode === 'framework' && engine?.activeEngine === 'eg2')
@@ -1058,263 +1162,81 @@ export function KbSettingsPanel({
             </div>
           ) : (
             <div className="kb-eg2-config">
-              <div className="kb-settings-subsection">
-                <h3 className="kb-settings-subtitle">{t('settings.topologyTitle')}</h3>
-                <div className="kb-choice-grid" role="group" aria-label={t('settings.topologyTitle')}>
-                  <button
-                    type="button"
-                    className="kb-choice-card"
-                    aria-pressed={form.eg2Topology === 'single'}
-                    disabled={busy}
-                    onClick={() => patchForm({ eg2Topology: 'single' })}
-                  >
-                    <span className="kb-choice-title">{t('settings.topology.single')}</span>
-                    <span className="kb-choice-hint">{t('settings.topology.singleHint')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="kb-choice-card"
-                    aria-pressed={form.eg2Topology === 'dual'}
-                    disabled={busy}
-                    onClick={() => patchForm({ eg2Topology: 'dual' })}
-                  >
-                    <span className="kb-choice-title">{t('settings.topology.dual')}</span>
-                    <span className="kb-choice-hint">{t('settings.topology.dualHint')}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div
-                className={
-                  singleTopology
-                    ? 'kb-settings-fields kb-settings-fields--single'
-                    : 'kb-settings-fields'
-                }
-              >
-                <Field>
-                  <FieldLabel htmlFor="kb-settings-eg2-text-url">
-                    {singleTopology ? t('settings.eg2NodeUrlSingle') : t('settings.eg2TextUrl')}
-                  </FieldLabel>
-                  <Input
-                    id="kb-settings-eg2-text-url"
-                    type="url"
-                    value={form.eg2TextUrl}
-                    disabled={busy}
-                    placeholder={t('settings.eg2TextUrlPlaceholder')}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                      patchForm({ eg2TextUrl: event.target.value })
-                    }
-                  />
-                  <p className="kb-engine-hint">
-                    {singleTopology ? t('settings.eg2NodeUrlSingleHint') : t('settings.eg2TextUrlHint')}
-                  </p>
-                </Field>
-                {form.eg2Topology === 'dual' && (
-                  <Field>
-                    <FieldLabel htmlFor="kb-settings-eg2-multimodal-url">
-                      {t('settings.eg2MultimodalUrl')}
-                    </FieldLabel>
-                    <Input
-                      id="kb-settings-eg2-multimodal-url"
-                      type="url"
-                      value={form.eg2MultimodalUrl}
-                      disabled={busy}
-                      placeholder={t('settings.eg2MultimodalUrlPlaceholder')}
-                      onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                        patchForm({ eg2MultimodalUrl: event.target.value })
-                      }
-                    />
-                    <p className="kb-engine-hint">{t('settings.eg2MultimodalUrlHint')}</p>
-                  </Field>
-                )}
-              </div>
-
-              <Field>
-                <FieldLabel htmlFor="kb-settings-eg2-api-key">{t('settings.eg2ApiKey')}</FieldLabel>
-                <Input
-                  id="kb-settings-eg2-api-key"
-                  type="password"
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  value={form.eg2ApiKey}
-                  disabled={busy || form.eg2ApiKeyClear}
-                  placeholder={
-                    eg2KeyConfigured
-                      ? t('settings.eg2ApiKeyReplacePlaceholder')
-                      : t('settings.eg2ApiKeyPlaceholder')
-                  }
-                  aria-describedby="kb-settings-eg2-api-key-hint kb-settings-eg2-api-key-helper"
-                  onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                    const value = event.target.value
-                    patchForm({
-                      eg2ApiKey: value,
-                      ...(value.trim() === '' ? {} : { eg2ApiKeyClear: false })
-                    })
-                  }}
-                />
-                <div className="kb-eg2-apikey-row">
-                  <p className="kb-engine-hint" id="kb-settings-eg2-api-key-hint">
-                    {eg2KeyConfigured
-                      ? t('settings.eg2.apiKeyConfiguredMasked')
-                      : t('settings.eg2.apiKeyUnconfigured')}
-                    {form.eg2ApiKeyClear ? ` · ${t('settings.eg2.apiKeyWillClear')}` : ''}
-                  </p>
-                  {(eg2KeyConfigured || form.eg2ApiKeyClear) && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      aria-pressed={form.eg2ApiKeyClear}
-                      onClick={() => patchForm({ eg2ApiKeyClear: !form.eg2ApiKeyClear, eg2ApiKey: '' })}
-                    >
-                      {form.eg2ApiKeyClear ? t('settings.eg2.apiKeyKeep') : t('settings.eg2.apiKeyClear')}
-                    </Button>
+              <div className="kb-eg2-live-bar">
+                <div className="kb-eg2-live-pills">
+                  {status === undefined && eg2.loading && (
+                    <span className="kb-engine-hint">{t('common.loading')}</span>
                   )}
-                </div>
-                <p className="kb-engine-hint" id="kb-settings-eg2-api-key-helper">
-                  {t('settings.eg2.apiKeyHelper')}
-                </p>
-              </Field>
-
-              <div className="kb-eg2-status">
-                <div className="kb-eg2-status-head">
-                  <h3 className="kb-eg2-status-title">{t('settings.eg2.statusTitle')}</h3>
-                  <div className="kb-eg2-status-actions">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy || testing}
-                      onClick={runTest}
-                    >
-                      {testing && <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />}
-                      <span>{testing ? t('settings.eg2.testing') : t('settings.eg2.test')}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={eg2.probing}
-                      onClick={eg2.probe}
-                    >
-                      {eg2.probing ? (
-                        <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
-                      ) : (
-                        <IconRefresh size={14} aria-hidden="true" />
-                      )}
-                      <span>{eg2.probing ? t('settings.eg2.probing') : t('settings.eg2.probe')}</span>
-                    </Button>
-                  </div>
-                </div>
-                <p className="kb-engine-hint">{t('settings.eg2.testHint')}</p>
-                {testError !== undefined && (
-                  <p className="kb-settings-feedback kb-settings-feedback-error" role="alert">
-                    {t('settings.eg2.testFailed', { message: testError })}
-                  </p>
-                )}
-                {testResult !== undefined && <Eg2TestPanel result={testResult} />}
-                {eg2.error !== undefined && (
-                  <p className="kb-settings-feedback kb-settings-feedback-error" role="alert">
-                    {t('settings.eg2.statusFailed', { message: eg2.error })}
-                  </p>
-                )}
-                {status === undefined && eg2.loading && (
-                  <p className="kb-engine-hint">{t('common.loading')}</p>
-                )}
-                {status !== undefined && (
-                  <>
-                    <div
-                      className={
-                        singleTopology ? 'kb-eg2-node-grid kb-eg2-node-grid--single' : 'kb-eg2-node-grid'
-                      }
-                    >
-                      {singleTopology ? (
-                        <Eg2NodeCard
-                          title={t('settings.eg2.singleNode')}
-                          hint={t('settings.eg2.singleNodeHint')}
+                  {status !== undefined &&
+                    (singleTopology ? (
+                      <Eg2NodePill
+                        label={t('settings.eg2.singleNodeShort')}
+                        node={status.nodeB}
+                        now={now}
+                        showCooldown
+                      />
+                    ) : (
+                      <>
+                        <Eg2NodePill
+                          label={t('settings.eg2.nodeAShort')}
                           node={status.nodeA}
+                          now={now}
+                          showCooldown={false}
+                        />
+                        <Eg2NodePill
+                          label={t('settings.eg2.nodeBShort')}
+                          node={status.nodeB}
                           now={now}
                           showCooldown
                         />
-                      ) : (
-                        <>
-                          <Eg2NodeCard
-                            title={t('settings.eg2.nodeA')}
-                            hint={t('settings.eg2.nodeAHint')}
-                            node={status.nodeA}
-                            now={now}
-                            showCooldown={false}
-                          />
-                          <Eg2NodeCard
-                            title={t('settings.eg2.nodeB')}
-                            hint={t('settings.eg2.nodeBHint')}
-                            node={status.nodeB}
-                            now={now}
-                            showCooldown
-                          />
-                        </>
+                      </>
+                    ))}
+                  {hasEg2Pending && status !== undefined && (
+                    <>
+                      {status.pending.active > 0 && (
+                        <span className="kb-eg2-chip kb-num">
+                          {t('settings.eg2.pending.active')} <strong>{formatInt(status.pending.active)}</strong>
+                        </span>
                       )}
-                    </div>
-                    <div className="kb-eg2-pending" aria-label={t('settings.eg2.pendingTitle')}>
-                      <span className="kb-eg2-chip">
-                        {t('settings.eg2.pending.active')}
-                        <strong className="kb-num">{formatInt(status.pending.active)}</strong>
-                      </span>
-                      <span className="kb-eg2-chip">
-                        {t('settings.eg2.pending.queued')}
-                        <strong className="kb-num">{formatInt(status.pending.queued)}</strong>
-                      </span>
-                      <span className="kb-eg2-chip">
-                        {t('settings.eg2.pending.pendingDocs')}
-                        <strong className="kb-num">{formatInt(status.pending.pendingDocs)}</strong>
-                      </span>
-                      <span className="kb-eg2-chip">
-                        {t('settings.eg2.pending.recoverQueued')}
-                        <strong>
-                          {status.pending.recoverQueued ? t('settings.eg2.yes') : t('settings.eg2.no')}
-                        </strong>
-                      </span>
-                      <span className="kb-eg2-chip">
-                        {t('settings.eg2.apiKeyState')}
-                        <strong>
-                          {status.apiKeyConfigured
-                            ? t('settings.eg2.apiKeyConfigured')
-                            : t('settings.eg2.apiKeyUnconfigured')}
-                        </strong>
-                      </span>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              <div className="kb-eg2-sync-row">
-                <div className="kb-settings-dev-text">
-                  <span className="kb-settings-switch-label">{t('settings.sync.title')}</span>
-                  <p className="kb-settings-dev-hint" id="kb-settings-sync-hint">
-                    {dirty ? t('settings.sync.dirtyHint') : t('settings.sync.hint')}
-                  </p>
+                      {status.pending.queued > 0 && (
+                        <span className="kb-eg2-chip kb-num">
+                          {t('settings.eg2.pending.queued')} <strong>{formatInt(status.pending.queued)}</strong>
+                        </span>
+                      )}
+                      {status.pending.pendingDocs > 0 && (
+                        <span className="kb-eg2-chip kb-num">
+                          {t('settings.eg2.pending.pendingDocs')}{' '}
+                          <strong>{formatInt(status.pending.pendingDocs)}</strong>
+                        </span>
+                      )}
+                      {status.pending.recoverQueued && (
+                        <span className="kb-eg2-chip">{t('settings.eg2.pending.recoverQueued')}</span>
+                      )}
+                    </>
+                  )}
                 </div>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={busy || syncing || dirty}
-                  title={dirty ? t('settings.sync.dirtyHint') : t('settings.sync.button')}
-                  aria-describedby="kb-settings-sync-hint"
-                  onClick={() => {
-                    if (dirty) return
-                    setSyncConfirmOpen(true)
-                  }}
+                  disabled={eg2.probing}
+                  onClick={eg2.probe}
                 >
-                  {syncing ? (
+                  {eg2.probing ? (
                     <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />
                   ) : (
                     <IconRefresh size={14} aria-hidden="true" />
                   )}
-                  <span>{syncing ? t('settings.sync.syncing') : t('settings.sync.button')}</span>
+                  <span>{eg2.probing ? t('settings.eg2.probing') : t('settings.eg2.refreshStatus')}</span>
                 </Button>
               </div>
+              {eg2.error !== undefined && (
+                <p className="kb-settings-feedback kb-settings-feedback-error" role="alert">
+                  {t('settings.eg2.statusFailed', { message: eg2.error })}
+                </p>
+              )}
+
+              {!frameworkAligned && renderSyncRow()}
               {syncError !== undefined && (
                 <p className="kb-settings-feedback kb-settings-feedback-error" role="alert">
                   {t('settings.sync.failed', { message: syncError })}
@@ -1323,9 +1245,150 @@ export function KbSettingsPanel({
               {syncResult !== undefined && <SyncResultNotice result={syncResult} />}
 
               <Disclosure
+                id="kb-settings-eg2-connection"
+                title={t('settings.eg2.connectionTitle')}
+                summary={eg2ConnectionSummary}
+                defaultOpen={view.settings.vectorEngineMode !== 'eg2'}
+              >
+                <div className="kb-settings-subsection">
+                  <h3 className="kb-settings-subtitle">{t('settings.topologyTitle')}</h3>
+                  <div className="kb-choice-grid" role="group" aria-label={t('settings.topologyTitle')}>
+                    <button
+                      type="button"
+                      className="kb-choice-card"
+                      aria-pressed={form.eg2Topology === 'single'}
+                      disabled={busy}
+                      onClick={() => patchForm({ eg2Topology: 'single' })}
+                    >
+                      <span className="kb-choice-title">{t('settings.topology.single')}</span>
+                      <span className="kb-choice-hint">{t('settings.topology.singleHint')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-choice-card"
+                      aria-pressed={form.eg2Topology === 'dual'}
+                      disabled={busy}
+                      onClick={() => patchForm({ eg2Topology: 'dual' })}
+                    >
+                      <span className="kb-choice-title">{t('settings.topology.dual')}</span>
+                      <span className="kb-choice-hint">{t('settings.topology.dualHint')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className={
+                    singleTopology
+                      ? 'kb-settings-fields kb-settings-fields--single'
+                      : 'kb-settings-fields'
+                  }
+                >
+                  <Field>
+                    <FieldLabel htmlFor="kb-settings-eg2-text-url">
+                      {singleTopology ? t('settings.eg2NodeUrlSingle') : t('settings.eg2TextUrl')}
+                    </FieldLabel>
+                    <Input
+                      id="kb-settings-eg2-text-url"
+                      type="url"
+                      value={form.eg2TextUrl}
+                      disabled={busy}
+                      placeholder={t('settings.eg2TextUrlPlaceholder')}
+                      onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                        patchForm({ eg2TextUrl: event.target.value })
+                      }
+                    />
+                    <p className="kb-engine-hint">
+                      {singleTopology ? t('settings.eg2NodeUrlSingleHint') : t('settings.eg2TextUrlHint')}
+                    </p>
+                  </Field>
+                  {form.eg2Topology === 'dual' && (
+                    <Field>
+                      <FieldLabel htmlFor="kb-settings-eg2-multimodal-url">
+                        {t('settings.eg2MultimodalUrl')}
+                      </FieldLabel>
+                      <Input
+                        id="kb-settings-eg2-multimodal-url"
+                        type="url"
+                        value={form.eg2MultimodalUrl}
+                        disabled={busy}
+                        placeholder={t('settings.eg2MultimodalUrlPlaceholder')}
+                        onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                          patchForm({ eg2MultimodalUrl: event.target.value })
+                        }
+                      />
+                      <p className="kb-engine-hint">{t('settings.eg2MultimodalUrlHint')}</p>
+                    </Field>
+                  )}
+                </div>
+
+                <Field>
+                  <FieldLabel htmlFor="kb-settings-eg2-api-key">{t('settings.eg2ApiKey')}</FieldLabel>
+                  <Input
+                    id="kb-settings-eg2-api-key"
+                    type="password"
+                    autoComplete="new-password"
+                    spellCheck={false}
+                    value={form.eg2ApiKey}
+                    disabled={busy || form.eg2ApiKeyClear}
+                    placeholder={
+                      eg2KeyConfigured
+                        ? t('settings.eg2ApiKeyReplacePlaceholder')
+                        : t('settings.eg2ApiKeyPlaceholder')
+                    }
+                    aria-describedby="kb-settings-eg2-api-key-hint"
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                      const value = event.target.value
+                      patchForm({
+                        eg2ApiKey: value,
+                        ...(value.trim() === '' ? {} : { eg2ApiKeyClear: false })
+                      })
+                    }}
+                  />
+                  <div className="kb-eg2-apikey-row">
+                    <p className="kb-engine-hint" id="kb-settings-eg2-api-key-hint">
+                      {eg2KeyConfigured
+                        ? t('settings.eg2.apiKeyConfiguredMasked')
+                        : t('settings.eg2.apiKeyUnconfigured')}
+                      {form.eg2ApiKeyClear ? ` · ${t('settings.eg2.apiKeyWillClear')}` : ''}
+                    </p>
+                    <div className="kb-eg2-status-actions">
+                      {(eg2KeyConfigured || form.eg2ApiKeyClear) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
+                          aria-pressed={form.eg2ApiKeyClear}
+                          onClick={() => patchForm({ eg2ApiKeyClear: !form.eg2ApiKeyClear, eg2ApiKey: '' })}
+                        >
+                          {form.eg2ApiKeyClear ? t('settings.eg2.apiKeyKeep') : t('settings.eg2.apiKeyClear')}
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || testing}
+                        onClick={runTest}
+                      >
+                        {testing && <IconLoader2 size={14} className="kb-spin" aria-hidden="true" />}
+                        <span>{testing ? t('settings.eg2.testing') : t('settings.eg2.test')}</span>
+                      </Button>
+                    </div>
+                  </div>
+                </Field>
+                {testError !== undefined && (
+                  <p className="kb-settings-feedback kb-settings-feedback-error" role="alert">
+                    {t('settings.eg2.testFailed', { message: testError })}
+                  </p>
+                )}
+                {testResult !== undefined && <Eg2TestPanel result={testResult} />}
+              </Disclosure>
+
+              <Disclosure
                 id="kb-settings-eg2-advanced"
                 title={t('settings.advanced')}
-                summary={t('settings.eg2.advancedSummary')}
+                summary={`${t('settings.eg2.advancedSummary')} · ${thresholdsSummary}`}
               >
                 <div className="kb-settings-fields">
                   <Field>
@@ -1381,78 +1444,21 @@ export function KbSettingsPanel({
                   disabled={busy}
                   onChange={(checked) => patchForm({ eg2FallbackTranscribeOnOffline: checked })}
                 />
+                {renderVectorAutoControls()}
+                {frameworkAligned && renderSyncRow()}
               </Disclosure>
             </div>
           )}
 
-          <Disclosure
-            id="kb-settings-vector-auto"
-            title={t('settings.vectorAutoSection')}
-            summary={thresholdsSummary}
-          >
-            <SettingSwitch
-              label={t('settings.vectorAutoEnabled')}
-              hint={t('settings.vectorAutoHint')}
-              checked={form.vectorAutoEnabled}
-              disabled={busy}
-              onChange={(checked) => patchForm({ vectorAutoEnabled: checked })}
-            />
-            <div className="kb-settings-fields">
-              <Field>
-                <FieldLabel htmlFor="kb-settings-vector-docs">{t('settings.vectorDocsThreshold')}</FieldLabel>
-                <Input
-                  id="kb-settings-vector-docs"
-                  type="number"
-                  min={0}
-                  step={1}
-                  inputMode="numeric"
-                  value={form.vectorDocsThreshold}
-                  disabled={busy}
-                  onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                    patchForm({ vectorDocsThreshold: event.target.value })
-                  }
-                />
-                <p className="kb-engine-hint">{t('settings.vectorDocsThresholdHint')}</p>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor="kb-settings-vector-chars">{t('settings.vectorCharsThreshold')}</FieldLabel>
-                <Input
-                  id="kb-settings-vector-chars"
-                  type="number"
-                  min={0}
-                  step={1}
-                  inputMode="numeric"
-                  value={form.vectorCharsThreshold}
-                  disabled={busy}
-                  onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                    patchForm({ vectorCharsThreshold: event.target.value })
-                  }
-                />
-                <p className="kb-engine-hint">{t('settings.vectorCharsThresholdHint')}</p>
-              </Field>
-            </div>
-            <p className="kb-engine-hint">{t('settings.vectorLazyHint')}</p>
-            {eg2ThresholdTip && (
-              <div className="kb-settings-tip">
-                <span>{t('settings.vectorAutoEg2Tip')}</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    patchForm({
-                      vectorAutoEnabled: true,
-                      vectorDocsThreshold: '0',
-                      vectorCharsThreshold: '0'
-                    })
-                  }
-                >
-                  {t('settings.vectorAutoEnableAll')}
-                </Button>
-              </div>
-            )}
-          </Disclosure>
+          {form.vectorEngineMode === 'framework' && (
+            <Disclosure
+              id="kb-settings-vector-auto"
+              title={t('settings.vectorAutoSection')}
+              summary={thresholdsSummary}
+            >
+              {renderVectorAutoControls()}
+            </Disclosure>
+          )}
         </section>
 
         <section className="kb-engine-card kb-settings-card">

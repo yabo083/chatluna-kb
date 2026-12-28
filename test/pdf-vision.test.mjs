@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync, inflateSync } from 'node:zlib'
 import { KbService, vectorItemId, vectorNamespace } from '../src/service.ts'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import {
   assemblePdfVisionPages,
   countPdfVisionPages,
@@ -13,7 +13,7 @@ import {
   normalizeVisionMarkdown,
   PDF_VISION_PROMPT,
   PDF_VISION_UNSUPPORTED_MESSAGE
-} from '../src/pdf-vision.ts'
+} from '../src/media/parsers/pdf-vision.ts'
 
 class MemoryDb {
   tables = new Map()
@@ -1046,7 +1046,7 @@ test('slow multi-page PDF auto transcribe times out with bounded timeout and per
   try {
     const baseline = setup()
     try {
-      const pdfTimeout = baseline.service.transcribeTimeoutMsFor({ kbId: 'kb1', docId: 'x', kind: 'pdf' })
+      const pdfTimeout = baseline.service.transcribeManager.timeoutMsFor({ kbId: 'kb1', docId: 'x', kind: 'pdf' })
       assert.ok(pdfTimeout > 45_000)
       assert.ok(pdfTimeout <= 20 * 60_000)
     } finally {
@@ -1172,19 +1172,19 @@ test('post-commit scheduling failures never downgrade a committed PDF vision res
   })
   try {
     await insertPdfDoc(env, { id: 'pdf-post', chunks: [chunkDraft('oldposttoken')] })
-    env.service.applySavedDocumentToCache = () => {
+    env.service.index.applySavedChunks = async () => {
       throw new Error('cache boom')
     }
-    env.service.scheduleVectorSync = () => {
+    env.service.index.scheduleVectorSync = () => {
       throw new Error('vector boom')
     }
-    env.service.queuePendingChildImages = async () => {
+    env.service.ingest.queuePendingChildImages = async () => {
       throw new Error('children boom')
     }
-    env.service.scheduleEnrichment = () => {
+    env.service.docTx.hooks.scheduleEnrichment = () => {
       throw new Error('enrichment boom')
     }
-    env.service.maybeScheduleAutoVectorBackfill = async () => {
+    env.service.index.maybeScheduleAutoVectorBackfill = async () => {
       throw new Error('backfill boom')
     }
 
@@ -1199,15 +1199,15 @@ test('post-commit scheduling failures never downgrade a committed PDF vision res
     const chunks = await env.store.listChunks('pdf-post')
     assert.ok(chunks.some((chunk) => chunk.content.includes('committedvisiontoken')))
     for (const needle of [
-      'index cache update',
-      'vector sync schedule',
-      'child image queue',
-      'enrichment schedule',
-      'vector backfill'
+      'cache boom',
+      'vector boom',
+      'children boom',
+      'enrichment boom',
+      'backfill boom'
     ]) {
       assert.ok(
-        warnings.some((message) => message.includes('post-vision') && message.includes(needle)),
-        `expected warning for ${needle}`
+        warnings.some((message) => message.includes(needle)),
+        `expected warning containing ${needle}`
       )
     }
   } finally {

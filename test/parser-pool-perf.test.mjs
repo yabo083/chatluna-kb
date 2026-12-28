@@ -7,7 +7,7 @@ import {
   parseJobSync,
   ParserError,
   MAX_PENDING_JOBS
-} from '../src/parser-worker.ts'
+} from '../src/media/parsers/worker.ts'
 
 const encoder = new TextEncoder()
 
@@ -100,7 +100,7 @@ function dataWorkerUrl(lines) {
 }
 
 function realParserWorkerUrl(channelName) {
-  const parserUrl = new URL('../src/parser-worker.ts', import.meta.url).href
+  const parserUrl = new URL('../src/media/parsers/worker.ts', import.meta.url).href
   return dataWorkerUrl([
     `import { BroadcastChannel } from 'node:worker_threads'`,
     `new BroadcastChannel(${JSON.stringify(channelName)}).postMessage('spawn')`,

@@ -550,28 +550,17 @@ settings.eg2FallbackTranscribeOnOffline: Fall back to transcription when Node B 
 settings.eg2FallbackTranscribeOnOfflineHint: Transcribe query media first and fall back to text retrieval when the multimodal node is unavailable.
 settings.eg2PreferLocalForQuery: Prefer local text for queries
 settings.eg2PreferLocalForQueryHint: Prefer local text embeddings when a query includes both text and media.
-settings.eg2.statusTitle: Node status and queue
-settings.eg2.probe: Probe
 settings.eg2.probing: Probing…
 settings.eg2.statusFailed: 'Failed to load status: {message}'
-settings.eg2.nodeA: Node A · Text / query
-settings.eg2.nodeAHint: Handles text and query vector embeddings.
-settings.eg2.nodeB: Node B · Multimodal / documents
-settings.eg2.nodeBHint: Handles images, audio, and direct multimodal indexing.
 settings.eg2.state.online: Online
 settings.eg2.state.offline: Offline
 settings.eg2.state.unknown: Unknown
-settings.eg2.latency: Latency
 settings.eg2.latencyMs: '{value} ms'
 settings.eg2.checkedAt: Last check
-settings.eg2.cooldown: 'Cooling down: {seconds}s remaining (until {time})'
-settings.eg2.pendingTitle: Multimodal queue
 settings.eg2.pending.active: Active
 settings.eg2.pending.queued: Queued
 settings.eg2.pending.pendingDocs: Pending docs
 settings.eg2.pending.recoverQueued: Recovery queued
-settings.eg2.yes: 'Yes'
-settings.eg2.no: 'No'
 settings.eg2.apiKeyState: API key
 settings.eg2.confirmTitle: Enable EG2 multimodal capability
 settings.eg2.confirmBody: 'After enabling, existing knowledge bases need their model updated and vectors rebuilt in developer mode; otherwise they keep using the old vectors. Continue?'
@@ -611,7 +600,6 @@ settings.eg2.apiKeyConfiguredMasked: API key configured (masked)
 settings.eg2.apiKeyHelper: Leave blank to keep the configured key; enabling clear and saving sends an empty value to remove it.
 settings.eg2.test: Test connection
 settings.eg2.testing: Testing…
-settings.eg2.testHint: Tests using the unsaved URLs and key in the form above; the key is never echoed.
 settings.eg2.testFailed: 'Test failed: {message}'
 settings.eg2.test.ok: Connection test passed
 settings.eg2.test.failed: Connection test failed
@@ -619,8 +607,11 @@ settings.eg2.test.dimension: '{dim}d'
 settings.eg2.test.role.single: Single node
 settings.eg2.test.role.text: Text node
 settings.eg2.test.role.multimodal: Multimodal node
-settings.eg2.singleNode: Single node · text and multimodal
-settings.eg2.singleNodeHint: Handles text, image, and audio vector embeddings together.
+settings.eg2.singleNodeShort: Single node
+settings.eg2.nodeAShort: Node A · Text
+settings.eg2.nodeBShort: Node B · Multimodal
+settings.eg2.connectionTitle: Node & connection settings
+settings.eg2.refreshStatus: Refresh status
 settings.eg2.advancedSummary: Threshold, slots, and fallback
 settings.advanced: Advanced parameters
 settings.sync.title: Align framework @embed
@@ -913,6 +904,7 @@ metrics.refreshing: Refreshing…
 metrics.loading: Loading metrics…
 metrics.loadFailed: 'Failed to load metrics: {message}'
 metrics.section.queues: Background queues
+metrics.section.vectorEngine: Vector & fulltext engine
 metrics.section.bm25: BM25 index cache
 metrics.section.reranker: Reranker circuit state
 metrics.section.eg2: EG2 node health
@@ -958,10 +950,30 @@ metrics.reranker.reason.degraded: Degraded
 metrics.eg2.state: State
 metrics.eg2.disabled: EG2 disabled
 metrics.eg2.topology: Node topology
-metrics.eg2.nodeA: Node A
-metrics.eg2.nodeB: Node B
+metrics.eg2.singleNode: Single node
+metrics.eg2.nodeA: Node A (text)
+metrics.eg2.nodeB: Node B (multimodal)
 metrics.eg2.cooldownRemaining: 'Cooling down for {seconds}s'
+metrics.queues.allIdle: All idle
+metrics.queues.expand: Show details
+metrics.queues.collapse: Hide details
+metrics.kbUnifiedFacts: 'Docs {docs} · Chunks {chunks} · Vectors {vectors} · Fulltext {fulltext} · {mode} · {disk}'
+metrics.kbBasicFacts: 'Docs {docs} · Vectors {vectors}'
 metrics.failedItems.loadFailed: 'Failed to load background jobs: {message}'
 metrics.failedItems.empty: No failed documents from recent jobs.
 metrics.failedItems.unknownReason: No failure reason recorded
 metrics.failedItems.more: '{count} more not shown'
+metrics.vectorEngine.fulltextMode: Fulltext engine
+metrics.vectorEngine.fulltextMode.native: Persistent engine
+metrics.vectorEngine.fulltextMode.memory: Memory fallback
+metrics.vectorEngine.structuredFilter: Filter pushdown
+metrics.vectorEngine.enabled: Enabled
+metrics.vectorEngine.fallback: Fallback
+metrics.vectorEngine.backend: Vector backend
+metrics.vectorEngine.empty: No namespace statistics available.
+metrics.vectorEngine.nsFacts: 'Chunks {chunks} · Vectors {vectors} · Fulltext {fulltext} · {mode} · {disk}'
+metrics.vectorEngine.mode.exact: Exact
+metrics.vectorEngine.mode.ivf: Approximate
+metrics.vectorEngine.unvectorized: Unvectorized
+metrics.vectorEngine.synced: In sync
+metrics.vectorEngine.drift: 'Drift V:{vec} / F:{ft}'

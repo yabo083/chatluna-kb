@@ -8,13 +8,13 @@ import {
   ParserError,
   DEFAULT_WORKER_CONCURRENCY,
   MAX_PDF_STREAM_BYTES
-} from '../src/parser-worker.ts'
+} from '../src/media/parsers/worker.ts'
 import {
   checkZipBomb,
   ZipBombError,
   SecurityError,
   MAX_ZIP_UNCOMPRESSED_BYTES
-} from '../src/security.ts'
+} from '../src/infra/security.ts'
 
 const encoder = new TextEncoder()
 

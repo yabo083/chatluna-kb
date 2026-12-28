@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { EG2_API_KEY_MASK, Eg2EmbedRouter } from '../src/embed-router.ts'
+import { EG2_API_KEY_MASK, Eg2EmbedRouter } from '../src/runtime/embed-router.ts'
 import { KbService, vectorItemId, vectorNamespace } from '../src/service.ts'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import { KB_SETTINGS_DEFAULTS } from '../src/types.ts'
-import { InvalidArgumentError } from '../src/policy/acl.ts'
+import { InvalidArgumentError } from '../src/infra/policy/acl.ts'
 
 const STUBS = new Map([
   [
@@ -71,6 +71,18 @@ const STUBS = new Map([
         throw error
       }
     `
+  ],
+  [
+    '@chatluna/ui-client/client',
+    `
+      export class ApiError extends Error {}
+      export async function authFetch() { return new Response() }
+      export const capturedClientRequests = []
+      export async function request(path, init) {
+        capturedClientRequests.push({ path, init })
+        return { ok: true }
+      }
+    `
   ]
 ])
 for (const [specifier, source] of STUBS) {
@@ -84,6 +96,8 @@ registerHooks({
   }
 })
 const { createFrameworkEmbedController } = await import('../src/index.ts')
+const { testEg2Connection } = await import('../client/api.ts')
+const { capturedClientRequests } = await import('@chatluna/ui-client/client')
 
 const DIM = 768
 const A_URL = 'http://node-a.test'
@@ -268,6 +282,28 @@ function createEg2FetchMock() {
     if (server.embed === 'fail') throw new Error('socket hang up')
     if (server.embed === 'badjson') return new Response('not json', { status: 200 })
     const inputs = Array.isArray(body?.input) ? body.input : []
+    const hasMultimodalInput = inputs.some(
+      (item) => item !== null && typeof item === 'object' && ('image' in item || 'audio' in item)
+    )
+    if (hasMultimodalInput) {
+      if (server.multimodal === 'http400') return jsonResponse({ error: 'invalid input type' }, 400)
+      if (server.multimodal === 'http500') return jsonResponse({ error: 'multimodal unsupported' }, 500)
+      if (server.multimodal === 'auth') return jsonResponse({ error: 'unauthorized' }, 401)
+      if (server.multimodal === 'badjson') return new Response('not json', { status: 200 })
+      if (server.multimodal === 'zero') {
+        return jsonResponse({ data: [{ index: 0, embedding: new Array(DIM).fill(0) }] })
+      }
+      if (server.multimodal === 'nan') {
+        const bad = new Array(DIM).fill(0)
+        bad[0] = 'NaN'
+        return jsonResponse({ data: [{ index: 0, embedding: bad }] })
+      }
+      if (typeof server.multimodal === 'number') {
+        return jsonResponse({
+          data: inputs.map((_, index) => ({ index, embedding: basisVector(index, server.multimodal) }))
+        })
+      }
+    }
     if (typeof server.embed === 'number') {
       return jsonResponse({
         data: inputs.map((_, index) => ({ index, embedding: basisVector(index, server.embed) }))
@@ -855,8 +891,8 @@ test('EG2 mode embeds every KB through the router (no host fallback) and single 
     assert.equal(status.apiKeyConfigured, true)
 
     mock.calls.length = 0
-    const queryEmbedding = await env.service.embedTexts(['hello query'], 'kb1', { role: 'query' })
-    const docEmbeddings = await env.service.embedTexts(['hello doc'], 'kb1', { role: 'document', title: 'T' })
+    const queryEmbedding = await env.service.rt.embedTexts(['hello query'], 'kb1', { role: 'query' })
+    const docEmbeddings = await env.service.rt.embedTexts(['hello doc'], 'kb1', { role: 'document', title: 'T' })
     const mediaEmbeddings = await env.service.getEmbedMultimodal()([{ image: { bytes: tinyPNG(0), mime: 'image/png' } }])
     assert.equal(queryEmbedding.length, 1)
     assert.equal(docEmbeddings[0].length, 768)
@@ -1008,7 +1044,7 @@ test('vector_first skips auto transcription while transcribe_both keeps direct v
     assert.equal(metaBefore.vectorIndexed, true)
     const chunksBefore = await transcribeBoth.env.store.listChunks(image.doc.id)
     assert.ok(transcribeBoth.env.vector.find(vectorNamespace('kb1'), vectorItemId('kb1', chunksBefore[0].id)))
-    assert.equal(transcribeBoth.env.service.transcribeQueue.activeCount + transcribeBoth.env.service.transcribeQueue.pendingCount, 1)
+    assert.equal(transcribeBoth.env.service.getMetrics().queues.transcribe.activeCount + transcribeBoth.env.service.getMetrics().queues.transcribe.pendingCount, 1)
     visionGate.resolve()
     await waitFor(async () => {
       const row = await transcribeBoth.env.store.getDocument(image.doc.id)
@@ -1016,7 +1052,7 @@ test('vector_first skips auto transcription while transcribe_both keeps direct v
     }, 3000, 'transcribe_both image done')
     await new Promise((resolve) => setTimeout(resolve, 10))
     assert.equal(transcribeVision, 1)
-    assert.equal(transcribeBoth.env.service.transcribeQueue.activeCount + transcribeBoth.env.service.transcribeQueue.pendingCount, 0)
+    assert.equal(transcribeBoth.env.service.getMetrics().queues.transcribe.activeCount + transcribeBoth.env.service.getMetrics().queues.transcribe.pendingCount, 0)
 
     const audio = await transcribeBoth.env.service.ingestAudio({
       kbId: 'kb1',
@@ -1034,7 +1070,7 @@ test('vector_first skips auto transcription while transcribe_both keeps direct v
         vectorItemId('kb1', audioChunks[0].id)
       )
     )
-    assert.equal(transcribeBoth.env.service.transcribeQueue.activeCount + transcribeBoth.env.service.transcribeQueue.pendingCount, 1)
+    assert.equal(transcribeBoth.env.service.getMetrics().queues.transcribe.activeCount + transcribeBoth.env.service.getMetrics().queues.transcribe.pendingCount, 1)
     listenGate.resolve()
     await waitFor(async () => {
       const row = await transcribeBoth.env.store.getDocument(audio.doc.id)
@@ -1042,7 +1078,7 @@ test('vector_first skips auto transcription while transcribe_both keeps direct v
     }, 3000, 'transcribe_both audio done')
     await new Promise((resolve) => setTimeout(resolve, 10))
     assert.equal(transcribeListen, 1)
-    assert.equal(transcribeBoth.env.service.transcribeQueue.activeCount + transcribeBoth.env.service.transcribeQueue.pendingCount, 0)
+    assert.equal(transcribeBoth.env.service.getMetrics().queues.transcribe.activeCount + transcribeBoth.env.service.getMetrics().queues.transcribe.pendingCount, 0)
     const storedImage = await transcribeBoth.env.store.getDocument(image.doc.id)
     assert.equal(JSON.parse(storedImage.meta_json).directMultimodal, undefined)
 
@@ -1061,7 +1097,7 @@ test('vector_first skips auto transcription while transcribe_both keeps direct v
     await waitFor(() => transcribeVision === 2, 3000, 'inline vision queued once')
     await new Promise((resolve) => setTimeout(resolve, 15))
     assert.equal(transcribeVision, 2)
-    assert.equal(transcribeBoth.env.service.transcribeQueue.activeCount + transcribeBoth.env.service.transcribeQueue.pendingCount, 0)
+    assert.equal(transcribeBoth.env.service.getMetrics().queues.transcribe.activeCount + transcribeBoth.env.service.getMetrics().queues.transcribe.pendingCount, 0)
   } finally {
     await transcribeBoth.env.cleanup()
   }
@@ -1411,6 +1447,97 @@ test('testEg2Endpoint validates candidates, probes nodes, reports dimensions and
     assert.equal(savedFallback.ok, true)
     assert.equal(savedFallback.topology, 'single')
     assert.equal(mock.calls.some((call) => call.url === `${A_URL}/v1/embeddings`), true)
+
+    for (const badReq of ['no', null, 1]) {
+      await assert.rejects(
+        env.service.testEg2Endpoint({ topology: 'single', textUrl: SINGLE_URL, requireMultimodal: badReq }),
+        (error) => error instanceof InvalidArgumentError
+      )
+    }
+
+    // Client transport layer (client/api.ts) must forward requireMultimodal verbatim to /api/kb/eg2/test.
+    capturedClientRequests.length = 0
+    await testEg2Connection({ topology: 'single', textUrl: SINGLE_URL, requireMultimodal: false })
+    assert.equal(capturedClientRequests.length, 1)
+    assert.equal(capturedClientRequests[0].path, '/api/kb/eg2/test')
+    assert.deepEqual(capturedClientRequests[0].init.body, {
+      topology: 'single',
+      textUrl: SINGLE_URL,
+      requireMultimodal: false
+    })
+
+    // Text-only llama-server must fail single-node full multimodal test, pass light-text test
+    // (fed through the exact client/api.ts body), and pass as Node A in dual mode while failing as Node B.
+    mock.node(SINGLE_URL).multimodal = 'http400'
+    const textOnlySingle = await env.service.testEg2Endpoint({ topology: 'single', textUrl: SINGLE_URL })
+    assert.equal(textOnlySingle.ok, false)
+    assert.equal(textOnlySingle.nodes[0].online, true)
+    assert.equal(textOnlySingle.nodes[0].dimension, null)
+    assert.ok(textOnlySingle.nodes[0].error.includes('仅支持文本嵌入'))
+    assert.ok(textOnlySingle.error.includes('双节点协同'))
+
+    const lightSingle = await env.service.testEg2Endpoint(capturedClientRequests[0].init.body)
+    assert.equal(lightSingle.ok, true)
+    assert.equal(lightSingle.dimension, 768)
+
+    // Multimodal smoke validates dimension, finite numbers, norm, auth, and JSON validity.
+    mock.node(SINGLE_URL).multimodal = 512
+    const mmWrongDim = await env.service.testEg2Endpoint({ topology: 'single', textUrl: SINGLE_URL })
+    assert.equal(mmWrongDim.ok, false)
+    assert.equal(mmWrongDim.nodes[0].dimension, 512)
+    assert.ok(mmWrongDim.nodes[0].error.includes('512'))
+
+    mock.node(SINGLE_URL).multimodal = 'zero'
+    const mmZero = await env.service.testEg2Endpoint({ topology: 'single', textUrl: SINGLE_URL })
+    assert.equal(mmZero.ok, false)
+    assert.ok(mmZero.nodes[0].error.includes('归一化'))
+
+    mock.node(SINGLE_URL).multimodal = 'nan'
+    const mmNan = await env.service.testEg2Endpoint({ topology: 'single', textUrl: SINGLE_URL })
+    assert.equal(mmNan.ok, false)
+    assert.ok(mmNan.nodes[0].error.includes('无效数值'))
+
+    mock.node(SINGLE_URL).multimodal = 'auth'
+    const mmAuth = await env.service.testEg2Endpoint({ topology: 'single', textUrl: SINGLE_URL })
+    assert.equal(mmAuth.ok, false)
+    assert.ok(mmAuth.nodes[0].error.includes('认证失败'))
+
+    mock.node(SINGLE_URL).multimodal = 'badjson'
+    const mmBadJson = await env.service.testEg2Endpoint({ topology: 'single', textUrl: SINGLE_URL })
+    assert.equal(mmBadJson.ok, false)
+    assert.ok(mmBadJson.nodes[0].error.includes('无效 JSON'))
+    mock.node(SINGLE_URL).multimodal = undefined
+
+    mock.calls.length = 0
+    mock.node(A_URL).multimodal = 'http400'
+    const dualTextOnlyNodeA = await env.service.testEg2Endpoint({
+      topology: 'dual',
+      textUrl: A_URL,
+      multimodalUrl: B_URL
+    })
+    assert.equal(dualTextOnlyNodeA.ok, true)
+    assert.equal(dualTextOnlyNodeA.dimension, 768)
+    const nodeACalls = mock.calls.filter((call) => call.url === `${A_URL}/v1/embeddings`)
+    assert.equal(nodeACalls.length, 1)
+    assert.equal(
+      nodeACalls.some((call) => Array.isArray(call.body?.input) && call.body.input.some((item) => typeof item === 'object')),
+      false
+    )
+
+    mock.node(B_URL).multimodal = 'http500'
+    const dualTextOnlyNodeB = await env.service.testEg2Endpoint({
+      topology: 'dual',
+      textUrl: A_URL,
+      multimodalUrl: B_URL
+    })
+    assert.equal(dualTextOnlyNodeB.ok, false)
+    assert.equal(dualTextOnlyNodeB.nodes[0].online, true)
+    assert.equal(dualTextOnlyNodeB.nodes[0].error, null)
+    assert.equal(dualTextOnlyNodeB.nodes[1].online, true)
+    assert.equal(dualTextOnlyNodeB.nodes[1].dimension, null)
+    assert.ok(dualTextOnlyNodeB.nodes[1].error.includes('多模态节点不支持'))
+    mock.node(A_URL).multimodal = undefined
+    mock.node(B_URL).multimodal = undefined
   } finally {
     await env.cleanup()
     globalThis.fetch = originalFetch
@@ -1499,6 +1626,20 @@ test('syncFrameworkEmbed validates confirm, smoke-tests saved EG2, supports cont
     )
     assert.equal(syncCalls.length, callsBeforeSmokeFail)
     mock.node(SINGLE_URL).health = 'ok'
+
+    // Single-node text-only endpoint (270M light-text) can still align framework @embed.
+    controller.syncFrameworkEmbed = async (input) => {
+      syncCalls.push(input)
+      return {
+        providerId: input.providerId,
+        modelAddress: input.modelAddress,
+        previousEmbedModel: 'old:embed'
+      }
+    }
+    mock.node(SINGLE_URL).multimodal = 'http400'
+    const lightSync = await env.service.syncFrameworkEmbed({ confirm: true })
+    assert.equal(lightSync.synced, true)
+    mock.node(SINGLE_URL).multimodal = undefined
   } finally {
     await env.cleanup()
   }
@@ -1530,6 +1671,13 @@ test('syncFrameworkEmbed validates confirm, smoke-tests saved EG2, supports cont
     assert.equal(dualSyncCalls[0].topology, 'dual')
     assert.equal(dualSyncCalls[0].baseURL, `${A_URL}/v1`)
     assert.equal(dualSyncCalls[0].apiKey, 'dual-secret')
+
+    // On-demand Node B offline must NOT block aligning framework @embed to always-on Node A.
+    mock.node(B_URL).health = 'fail'
+    const dualNodeBOfflineResult = await dualEnv.service.syncFrameworkEmbed({ confirm: true })
+    assert.equal(dualNodeBOfflineResult.synced, true)
+    assert.equal(dualSyncCalls.length, 2)
+    mock.node(B_URL).health = 'ok'
   } finally {
     await dualEnv.cleanup()
   }

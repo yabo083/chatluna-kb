@@ -6,9 +6,9 @@ import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KbService } from '../src/service.ts'
-import { KbStore } from '../src/store.ts'
-import { InvalidArgumentError, PermissionError } from '../src/policy/acl.ts'
-import { SecurityError } from '../src/security.ts'
+import { KbStore } from '../src/runtime/store.ts'
+import { InvalidArgumentError, PermissionError } from '../src/infra/policy/acl.ts'
+import { SecurityError } from '../src/infra/security.ts'
 
 const TOOL_STUBS = new Map([
   [
@@ -47,7 +47,7 @@ registerHooks({
     return nextResolve(specifier, context)
   }
 })
-const { buildKbTools } = await import('../src/tools.ts')
+const { buildKbTools } = await import('../src/tools/index.ts')
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
 const PNG_BYTES_2 = new Uint8Array([...PNG_BYTES, 0x02])

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import { KbService } from '../src/service.ts'
-import { createParserPool } from '../src/parser-worker.ts'
+import { createParserPool } from '../src/media/parsers/worker.ts'
 
 const encoder = new TextEncoder()
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -219,7 +219,7 @@ test('hot ingestFile updates the warm index incrementally and is immediately pro
       content: '# Warm\n\nwarmupseed existing body'
     })
     await env.service.search({ kbId: 'kb1', query: 'warmupseed', mode: 'keyword', k: 5 })
-    assert.equal(env.service.indexCache.has('kb1'), true)
+    assert.equal(env.service.index.bm25.indexCache.has('kb1'), true)
 
     const chunkLoads = spyListChunksForKb(env.store)
     const ingested = await env.service.ingestFile({
@@ -231,7 +231,7 @@ test('hot ingestFile updates the warm index incrementally and is immediately pro
     })
     assert.equal(ingested.doc.status, 'completed')
     assert.equal(chunkLoads.calls, 0, 'hot ingestFile must not rebuild from listChunksForKb')
-    assert.equal(env.service.indexCache.has('kb1'), true)
+    assert.equal(env.service.index.bm25.indexCache.has('kb1'), true)
 
     const probed = await env.service.probe('kb1', 'freshfiletoken')
     assert.equal(probed.matched, true)
@@ -272,7 +272,7 @@ test('onDuplicate update, metadata update, reparseDoc and delete keep the hot ca
     assert.equal(updated.doc.id, 'dup-doc')
     assert.equal(updated.doc.title, 'Updated Title')
     assert.equal(chunkLoads.calls, 0)
-    const cache = env.service.indexCache.get('kb1')
+    const cache = env.service.index.bm25.indexCache.get('kb1')
     assert.ok(cache !== undefined)
     for (const chunk of staleChunks) {
       assert.equal(cache.chunks.has(chunk.id), false, 'stale chunk left in cache')
@@ -419,7 +419,7 @@ test('concurrent same-SHA ingestFile skip and update races stay consistent', asy
     assert.ok(['Race One', 'Race Two'].includes(row.title))
     assert.ok((await env.service.probe('kb1', 'racebody')).matched)
     const dbChunkIds = (await env.store.listChunks(first.doc.id)).map((chunk) => chunk.id).sort()
-    const cache = env.service.indexCache.get('kb1')
+    const cache = env.service.index.bm25.indexCache.get('kb1')
     assert.ok(cache !== undefined)
     const cachedIds = [...cache.chunks.values()]
       .filter((chunk) => chunk.doc_id === first.doc.id)
@@ -506,7 +506,7 @@ test('blob pins keep live documents readable across cross-KB delete, skip and pa
     const blob = await env.store.readBlob(storageId)
     assert.ok(blob !== undefined, 'pinned blob must still exist after the cross-KB delete')
     assert.equal(new TextDecoder().decode(blob), '# Shared\n\npinnedblob shared body')
-    const cache = env.service.indexCache.get('kb2')
+    const cache = env.service.index.bm25.indexCache.get('kb2')
     assert.ok(cache !== undefined)
     assert.equal((await env.service.probe('kb2', 'pinnedblob')).matched, true)
   } finally {
@@ -585,7 +585,7 @@ test('cold in-flight cache loads restart after ingestText, ingestFile and repars
       assert.equal(seeded.doc.status, 'completed')
       const oldChunkIds = (await env.store.listChunks('cold-reparse')).map((chunk) => chunk.id)
       assert.ok(oldChunkIds.length > 0)
-      env.service.invalidateKb('kb1')
+      env.service.index.invalidateKb('kb1')
 
       const delay = delayFirstChunkLoad(env.store)
       try {
@@ -604,7 +604,7 @@ test('cold in-flight cache loads restart after ingestText, ingestFile and repars
         await coldSearch
         assert.equal((await env.service.probe('kb1', 'newreparsetoken')).matched, true)
         assert.equal((await env.service.probe('kb1', 'oldreparsetoken')).matched, false)
-        const cache = env.service.indexCache.get('kb1')
+        const cache = env.service.index.bm25.indexCache.get('kb1')
         assert.ok(cache !== undefined)
         const dbChunkIds = (await env.store.listChunks('cold-reparse')).map((chunk) => chunk.id).sort()
         assert.ok(dbChunkIds.length > 0)

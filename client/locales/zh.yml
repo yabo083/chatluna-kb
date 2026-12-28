@@ -550,28 +550,17 @@ settings.eg2FallbackTranscribeOnOffline: 多模态节点离线时降级转写
 settings.eg2FallbackTranscribeOnOfflineHint: 检索节点不可用时先转写查询媒体，再按文本检索。
 settings.eg2PreferLocalForQuery: 查询优先使用本地文本
 settings.eg2PreferLocalForQueryHint: 查询同时包含文字与媒体时优先采用本地文本向量。
-settings.eg2.statusTitle: 节点状态与队列
-settings.eg2.probe: 探测
 settings.eg2.probing: 探测中…
 settings.eg2.statusFailed: '状态获取失败：{message}'
-settings.eg2.nodeA: Node A · 文本/查询
-settings.eg2.nodeAHint: 负责文本与查询向量嵌入。
-settings.eg2.nodeB: Node B · 多模态/文档
-settings.eg2.nodeBHint: 负责图片、音频与直接多模态索引。
 settings.eg2.state.online: 在线
 settings.eg2.state.offline: 离线
 settings.eg2.state.unknown: 未知
-settings.eg2.latency: 延迟
 settings.eg2.latencyMs: '{value} ms'
 settings.eg2.checkedAt: 最近探测
-settings.eg2.cooldown: '冷却中：剩余 {seconds} 秒（至 {time}）'
-settings.eg2.pendingTitle: 多模态队列
 settings.eg2.pending.active: 活跃
 settings.eg2.pending.queued: 排队
 settings.eg2.pending.pendingDocs: 待处理文档
 settings.eg2.pending.recoverQueued: 恢复排队
-settings.eg2.yes: 是
-settings.eg2.no: 否
 settings.eg2.apiKeyState: API Key
 settings.eg2.confirmTitle: 确认启用 EG2 多模态能力
 settings.eg2.confirmBody: '启用后，已有知识库需在开发者模式中更新模型并重建向量索引，否则仍会使用旧向量。确认继续？'
@@ -611,7 +600,6 @@ settings.eg2.apiKeyConfiguredMasked: API Key 已配置（已脱敏）
 settings.eg2.apiKeyHelper: 留空表示不修改已配置的 Key；切换清除后保存会发送空值清除 Key。
 settings.eg2.test: 测试连接
 settings.eg2.testing: 测试中…
-settings.eg2.testHint: 使用当前表单中尚未保存的地址与 Key 测试连接，不会回显 Key。
 settings.eg2.testFailed: '测试失败：{message}'
 settings.eg2.test.ok: 连接测试通过
 settings.eg2.test.failed: 连接测试未通过
@@ -619,8 +607,11 @@ settings.eg2.test.dimension: '{dim} 维'
 settings.eg2.test.role.single: 单节点
 settings.eg2.test.role.text: 文本节点
 settings.eg2.test.role.multimodal: 多模态节点
-settings.eg2.singleNode: 单节点 · 文本与多模态
-settings.eg2.singleNodeHint: 同时负责文本、图片与音频向量嵌入。
+settings.eg2.singleNodeShort: 单节点
+settings.eg2.nodeAShort: Node A · 文本
+settings.eg2.nodeBShort: Node B · 多模态
+settings.eg2.connectionTitle: 节点与连接配置
+settings.eg2.refreshStatus: 刷新状态
 settings.eg2.advancedSummary: 阈值、槽位与降级策略
 settings.advanced: 高级参数
 settings.sync.title: 对齐框架 @embed
@@ -913,6 +904,7 @@ metrics.refreshing: 刷新中…
 metrics.loading: 正在读取指标…
 metrics.loadFailed: '读取指标失败：{message}'
 metrics.section.queues: 后台队列
+metrics.section.vectorEngine: 向量与全文引擎
 metrics.section.bm25: BM25 索引缓存
 metrics.section.reranker: 重排熔断状态
 metrics.section.eg2: EG2 节点健康
@@ -958,10 +950,30 @@ metrics.reranker.reason.degraded: 已降级
 metrics.eg2.state: 运行状态
 metrics.eg2.disabled: 未启用 EG2
 metrics.eg2.topology: 节点拓扑
-metrics.eg2.nodeA: 节点 A
-metrics.eg2.nodeB: 节点 B
+metrics.eg2.singleNode: 单节点
+metrics.eg2.nodeA: 节点 A（文本）
+metrics.eg2.nodeB: 节点 B（多模态）
 metrics.eg2.cooldownRemaining: '冷却中 {seconds}s'
+metrics.queues.allIdle: 全部空闲
+metrics.queues.expand: 展开明细
+metrics.queues.collapse: 收起明细
+metrics.kbUnifiedFacts: '文档 {docs} · 分块 {chunks} · 向量 {vectors} · 全文 {fulltext} · {mode} · {disk}'
+metrics.kbBasicFacts: '文档 {docs} · 向量 {vectors}'
 metrics.failedItems.loadFailed: '读取后台任务失败：{message}'
 metrics.failedItems.empty: 近期后台任务没有失败文档。
 metrics.failedItems.unknownReason: 未记录失败原因
 metrics.failedItems.more: '其余 {count} 条未显示'
+metrics.vectorEngine.fulltextMode: 全文索引引擎
+metrics.vectorEngine.fulltextMode.native: 持久化引擎
+metrics.vectorEngine.fulltextMode.memory: 内存回退
+metrics.vectorEngine.structuredFilter: 预过滤下推
+metrics.vectorEngine.enabled: 已启用
+metrics.vectorEngine.fallback: 兼容回退
+metrics.vectorEngine.backend: 向量后端
+metrics.vectorEngine.empty: 暂无命名空间统计。
+metrics.vectorEngine.nsFacts: '分块 {chunks} · 向量 {vectors} · 全文 {fulltext} · {mode} · {disk}'
+metrics.vectorEngine.mode.exact: 精确
+metrics.vectorEngine.mode.ivf: 近似
+metrics.vectorEngine.unvectorized: 未向量化
+metrics.vectorEngine.synced: 一致
+metrics.vectorEngine.drift: '漂移 V:{vec} / F:{ft}'

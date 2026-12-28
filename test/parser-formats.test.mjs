@@ -6,7 +6,7 @@ import {
   parseJob,
   parseJobSync,
   ParserError
-} from '../src/parser-worker.ts'
+} from '../src/media/parsers/worker.ts'
 import {
   assertSafeUpload,
   extensionOf,
@@ -14,7 +14,7 @@ import {
   MAX_ZIP_UNCOMPRESSED_BYTES,
   SecurityError,
   ZipBombError
-} from '../src/security.ts'
+} from '../src/infra/security.ts'
 
 const require = createRequire(import.meta.url)
 const CFB = require('cfb')

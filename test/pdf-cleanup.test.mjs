@@ -12,9 +12,9 @@ import {
   sanitizeHeadingTitle,
   sanitizeMarkdownHeadings,
   stripPdfIndentNoise
-} from '../src/pdf-cleanup.ts'
-import { createParserPool, parseJob, parseJobSync } from '../src/parser-worker.ts'
-import { chunkDocument, countChars } from '../src/chunker.ts'
+} from '../src/infra/pdf-cleanup.ts'
+import { createParserPool, parseJob, parseJobSync } from '../src/media/parsers/worker.ts'
+import { chunkDocument, countChars } from '../src/infra/chunker.ts'
 
 const encoder = new TextEncoder()
 

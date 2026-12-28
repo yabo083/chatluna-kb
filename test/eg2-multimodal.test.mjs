@@ -4,12 +4,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { EG2_API_KEY_MASK, Eg2EmbedRouter } from '../src/embed-router.ts'
+import { EG2_API_KEY_MASK, Eg2EmbedRouter } from '../src/runtime/embed-router.ts'
 import { KbService, vectorItemId, vectorNamespace } from '../src/service.ts'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import { KB_SETTINGS_DEFAULTS } from '../src/types.ts'
-import { InvalidArgumentError } from '../src/policy/acl.ts'
-import { extractWavSlice, parseWavInfo, planWavSlices } from '../src/audio-wav.ts'
+import { InvalidArgumentError } from '../src/infra/policy/acl.ts'
+import { extractWavSlice, parseWavInfo, planWavSlices } from '../src/media/parsers/audio-wav.ts'
 
 const TOOL_STUBS = new Map([
   [
@@ -47,7 +47,7 @@ registerHooks({
     return nextResolve(specifier, context)
   }
 })
-const { buildKbTools } = await import('../src/tools.ts')
+const { buildKbTools } = await import('../src/tools/index.ts')
 
 const A_URL = 'http://node-a.test'
 const B_URL = 'http://node-b.test'
@@ -1429,11 +1429,13 @@ test('inline recovery resolves missing children/chunks, deleteDoc cleans parent 
     delete clearedMeta.multimodalEmbedPending
     delete clearedMeta.multimodalPendingChunkIds
     await env.store.updateDocument(thirdParent.id, { meta_json: JSON.stringify(clearedMeta) })
+    env.service.multimodal.multimodalRunning = new Promise(() => {})
     for (let index = 0; index < 100; index += 1) {
-      env.service.multimodalQueue.push({ kind: 'inline', kbId: 'kb1', docId: `blocked-${index}` })
+      env.service.multimodal.scheduleInlineDirect('kb1', `blocked-${index}`)
     }
-    env.service.scheduleInlineDirect('kb1', thirdParent.id)
-    env.service.multimodalQueue.length = 0
+    env.service.multimodal.scheduleInlineDirect('kb1', thirdParent.id)
+    env.service.multimodal.queue.cancelAll()
+    env.service.multimodal.multimodalRunning = undefined
     await env.service.waitForMultimodalPending()
     const overflowDoc = await env.store.getDocument(thirdParent.id)
     const overflowMeta = JSON.parse(overflowDoc.meta_json)
@@ -1441,14 +1443,23 @@ test('inline recovery resolves missing children/chunks, deleteDoc cleans parent 
     assert.ok(overflowMeta.multimodalPendingChunkIds.includes(thirdAnchor.id))
 
     // Queued (non-active) cancellation must not leak generation entries.
-    env.service.multimodalRunning = new Promise(() => {})
-    env.service.scheduleInlineDirect('kb1', thirdParent.id)
+    env.service.multimodal.multimodalRunning = new Promise(() => {})
+    env.service.multimodal.scheduleInlineDirect('kb1', thirdParent.id)
     assert.equal(env.service.getMultimodalQueueState().queued, 1)
-    env.service.cancelMultimodalForDoc(thirdParent.id)
+    env.service.multimodal.cancelForDoc(thirdParent.id)
     const state = env.service.getMultimodalQueueState()
     assert.equal(state.queued, 0)
     assert.equal(state.generations, 0)
-    env.service.multimodalRunning = undefined
+    env.service.multimodal.multimodalRunning = undefined
+
+    // Active-doc cancellation must release multimodalGenerations cleanly once it finishes,
+    // and cancelling another KB must not disturb an active job in kb1.
+    env.service.multimodal.scheduleInlineDirect('kb1', thirdParent.id)
+    env.service.multimodal.cancelForKb('other-kb')
+    assert.equal(env.service.getMultimodalQueueState().generations, 0)
+    env.service.multimodal.cancelForDoc(thirdParent.id)
+    await env.service.waitForMultimodalPending()
+    assert.equal(env.service.getMultimodalQueueState().generations, 0)
 
     env.mock.state.nodeB.health = 'ok'
     assert.equal(await env.router.probeNodeB(), true)
@@ -1481,21 +1492,27 @@ test('queue-full recovery signal drains queued jobs and overflow triggers automa
     assert.ok(env.vector.find(vectorNamespace('kb1'), vectorItemId('kb1', anchor.id)))
 
     // Queue full: the recovery signal must stay queued until inline jobs drain.
+    env.service.multimodal.multimodalRunning = new Promise(() => {})
     for (let index = 0; index < 100; index += 1) {
-      env.service.multimodalQueue.push({ kind: 'inline', kbId: 'kb1', docId: `blocked-${index}` })
+      env.service.multimodal.scheduleInlineDirect('kb1', `blocked-${index}`)
     }
     env.service.schedulePendingMultimodalRecovery()
     assert.equal(env.service.getMultimodalQueueState().recoverQueued, true)
+    env.service.multimodal.multimodalRunning = undefined
+    env.service.multimodal.pump()
     await env.service.waitForMultimodalPending()
     assert.equal(env.service.getMultimodalQueueState().queued, 0)
     assert.equal(env.service.getMultimodalQueueState().recoverQueued, false)
 
     // Overflow persistence schedules recovery on its own while Node B is online.
     await env.vector.remove(vectorNamespace('kb1'), [vectorItemId('kb1', anchor.id)])
+    env.service.multimodal.multimodalRunning = new Promise(() => {})
     for (let index = 0; index < 100; index += 1) {
-      env.service.multimodalQueue.push({ kind: 'inline', kbId: 'kb1', docId: `blocked-${index}` })
+      env.service.multimodal.scheduleInlineDirect('kb1', `blocked-${index}`)
     }
-    env.service.scheduleInlineDirect('kb1', parent.id)
+    env.service.multimodal.scheduleInlineDirect('kb1', parent.id)
+    env.service.multimodal.multimodalRunning = undefined
+    env.service.multimodal.pump()
     await env.service.waitForMultimodalPending()
     const after = await env.store.getDocument(parent.id)
     const afterMeta = JSON.parse(after.meta_json)
@@ -1746,14 +1763,14 @@ test('pending multimodal stats track queued work and probeEg2 recovery clears pe
     assert.equal(pending.pending.pendingDocs, 1)
     assert.equal(pending.pending.recoverQueued, false)
 
-    env.service.multimodalRunning = new Promise(() => {})
-    env.service.scheduleInlineDirect('kb1', ingested.doc.id)
+    env.service.multimodal.multimodalRunning = new Promise(() => {})
+    env.service.multimodal.scheduleInlineDirect('kb1', ingested.doc.id)
     const queued = await env.service.getEg2Status()
     assert.equal(queued.pending.active, 1)
     assert.equal(queued.pending.queued, 1)
     assert.equal(queued.pending.pendingDocs, 1)
-    env.service.multimodalRunning = undefined
-    env.service.cancelMultimodalForDoc(ingested.doc.id)
+    env.service.multimodal.multimodalRunning = undefined
+    env.service.multimodal.cancelForDoc(ingested.doc.id)
 
     env.mock.state.nodeA.health = 'fail'
     const down = await env.service.getEg2Status({ forceProbe: true })

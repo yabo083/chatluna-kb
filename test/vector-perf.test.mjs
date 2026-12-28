@@ -3,15 +3,15 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import { KbService } from '../src/service.ts'
-import { Eg2EmbedRouter, eg2RequestTimeoutMs } from '../src/embed-router.ts'
+import { Eg2EmbedRouter, eg2RequestTimeoutMs } from '../src/runtime/embed-router.ts'
 import {
   VECTOR_SYNC_MAX_BATCH_CHARS,
   VECTOR_SYNC_MAX_BATCH_CHUNKS,
   VECTOR_SYNC_PENDING_LIMIT,
   VectorSyncManager
-} from '../src/vector-sync.ts'
+} from '../src/index/vector-sync.ts'
 
 const DIM = 768
 
@@ -787,14 +787,14 @@ test('backfill of 250 docs across 5 KBs applies backpressure with zero dropped t
       }
     }
 
-    for (const kbId of kbIds) env.service.scheduleAutoVectorBackfill(kbId)
+    for (const kbId of kbIds) env.service.index.scheduleAutoVectorBackfill(kbId)
 
     await waitUntil(
-      () => env.service.vectorSync.getStats().pendingCount >= VECTOR_SYNC_PENDING_LIMIT - 50,
+      () => env.service.index.vectorSync.getStats().pendingCount >= VECTOR_SYNC_PENDING_LIMIT - 50,
       5000,
       'backpressure queue saturation'
     )
-    const saturated = env.service.vectorSync.getStats()
+    const saturated = env.service.index.vectorSync.getStats()
     assert.ok(saturated.pendingCount <= VECTOR_SYNC_PENDING_LIMIT)
     assert.equal(saturated.droppedCount, 0)
 
@@ -802,7 +802,7 @@ test('backfill of 250 docs across 5 KBs applies backpressure with zero dropped t
     gate.resolve()
     await waitUntil(
       async () => {
-        const stats = env.service.vectorSync.getStats()
+        const stats = env.service.index.vectorSync.getStats()
         if (stats.completedCount < kbIds.length * docsPerKb) return false
         const rows = await env.db.get('kb_documents', {})
         return rows.length === kbIds.length * docsPerKb &&
@@ -811,7 +811,7 @@ test('backfill of 250 docs across 5 KBs applies backpressure with zero dropped t
       10_000,
       'all 250 backfilled docs'
     )
-    const finalStats = env.service.vectorSync.getStats()
+    const finalStats = env.service.index.vectorSync.getStats()
     assert.equal(finalStats.droppedCount, 0)
     assert.equal(finalStats.failedCount, 0)
     assert.equal(finalStats.completedCount, kbIds.length * docsPerKb)
@@ -864,15 +864,15 @@ test('multimodal direct inline queue runs 2 concurrent jobs only while Node B is
   try {
     const started = []
     const gates = []
-    service.executeInlineDirectJob = async (_kbId, docId) => {
+    service.multimodal.executeInlineDirectJob = async (_kbId, docId) => {
       started.push(docId)
       const { promise, resolve } = Promise.withResolvers()
       gates.push(resolve)
       await promise
     }
 
-    service.scheduleInlineDirect('kb1', 'online-doc-1')
-    service.scheduleInlineDirect('kb1', 'online-doc-2')
+    service.multimodal.scheduleInlineDirect('kb1', 'online-doc-1')
+    service.multimodal.scheduleInlineDirect('kb1', 'online-doc-2')
     assert.deepEqual(started, ['online-doc-1', 'online-doc-2'])
     assert.equal(service.getMultimodalQueueState().active, 2)
     for (const resolve of gates.splice(0)) resolve()
@@ -881,8 +881,8 @@ test('multimodal direct inline queue runs 2 concurrent jobs only while Node B is
 
     nodeBHealthy = false
     assert.equal(await router.probeNodeB(), false)
-    service.scheduleInlineDirect('kb1', 'offline-doc-1')
-    service.scheduleInlineDirect('kb1', 'offline-doc-2')
+    service.multimodal.scheduleInlineDirect('kb1', 'offline-doc-1')
+    service.multimodal.scheduleInlineDirect('kb1', 'offline-doc-2')
     assert.deepEqual(started.slice(2), ['offline-doc-1'])
     assert.equal(service.getMultimodalQueueState().active, 1)
     gates.shift()?.()

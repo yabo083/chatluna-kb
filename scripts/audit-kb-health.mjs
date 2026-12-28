@@ -21,7 +21,7 @@ import { existsSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'nod
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { isSeparatorOnlyText } from '../src/chunker.ts'
+import { isSeparatorOnlyText } from '../src/infra/chunker.ts'
 
 const MICRO_CHUNK_CHARS = 32
 const TOP_COLUMNS = 10

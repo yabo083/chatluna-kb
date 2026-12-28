@@ -76,9 +76,9 @@ registerHooks({
 
 const { createKbServiceFacade } = await import('../src/index.ts')
 const { KbService, MAX_INGEST_TEXT_CHARS, MAX_TITLE_CHARS, MAX_SOURCE_PATH_CHARS } = await import('../src/service.ts')
-const { KbStore } = await import('../src/store.ts')
-const { SecurityError } = await import('../src/security.ts')
-const { InvalidArgumentError } = await import('../src/policy/acl.ts')
+const { KbStore } = await import('../src/runtime/store.ts')
+const { SecurityError } = await import('../src/infra/security.ts')
+const { InvalidArgumentError } = await import('../src/infra/policy/acl.ts')
 const { apply: applyPlugin } = await import('./fixtures/external-kb-plugin.mjs')
 
 const encoder = new TextEncoder()
@@ -755,11 +755,12 @@ test('multiple enrichers with content run against the original snapshot and appl
 })
 
 test('enricher ordering, kinds filter, failure and timeout warn and continue', async () => {
-  const env = setup()
+  const warnings = []
+  const env = setup({
+    logger: { warn: (message) => warnings.push(message), info() {} }
+  })
   try {
     const { facade, service } = env
-    const warnings = []
-    service.logger = { warn: (message) => warnings.push(message), info() {} }
     const order = []
     let timeoutAborted = false
     facade.registerEnricher({
@@ -996,11 +997,12 @@ test('newer content version supersedes active enrichment and coalesces pending w
 })
 
 test('pending enrichment queue stays bounded at 100 with concurrency 1', async () => {
-  const env = setup()
+  const warnings = []
+  const env = setup({
+    logger: { warn: (message) => warnings.push(message), info() {} }
+  })
   try {
     const { facade, service } = env
-    const warnings = []
-    service.logger = { warn: (message) => warnings.push(message), info() {} }
     const waiters = []
     let calls = 0
     facade.registerEnricher({

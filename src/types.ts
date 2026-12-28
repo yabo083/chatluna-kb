@@ -4,8 +4,32 @@
  */
 
 import type {} from '@cordisjs/plugin-database'
-import type { KbFolderSummary } from './folder-path.ts'
-import type { RerankSnapshot } from './rerank.ts'
+import type { VectorHit, VectorItem, VectorSearchOptions } from '@chatluna/vector'
+
+export interface KbFolderSummary {
+  path: string
+  directCount: number
+  totalCount: number
+}
+
+export interface RerankSnapshot {
+  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN'
+  failures: number
+  backoffLevel: number
+  inFlight: number
+  probeInFlight: boolean
+  openedUntil: number
+  lastReason: string
+}
+
+/** Self-contained JSON value type so `chatluna-kb-v3` does not depend on undeclared `@chatluna/message`. */
+export type KbJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly KbJsonValue[]
+  | { readonly [key: string]: KbJsonValue | undefined }
 
 export const KB_DOCUMENTS_TABLE = 'kb_documents'
 export const KB_CHUNKS_TABLE = 'kb_chunks'
@@ -350,6 +374,8 @@ export type KbVectorPayload = {
   effectiveUntil?: string
   /** Normalized virtual folder path, omitted when empty. */
   folder?: string
+  /** All folder prefixes (`a`, `a/b`, `a/b/c`) for O(1) structured `$contains` pushdown. */
+  folderAncestors?: string[]
   /** Document kind, always present; used by native vector filtering. */
   kind?: KbDocKind
   /** Document tags, omitted when empty; native vector filtering treats them as AND. */
@@ -361,6 +387,131 @@ export type KbVectorPayload = {
   audioStartSec?: number
   audioEndSec?: number
   directMultimodal?: boolean
+}
+
+export interface KbVectorFilterOperators {
+  readonly $eq?: KbJsonValue
+  readonly $ne?: KbJsonValue
+  readonly $in?: readonly KbJsonValue[]
+  readonly $nin?: readonly KbJsonValue[]
+  readonly $gt?: number | string
+  readonly $gte?: number | string
+  readonly $lt?: number | string
+  readonly $lte?: number | string
+  readonly $exists?: boolean
+  readonly $contains?: KbJsonValue
+  readonly $containsAny?: readonly KbJsonValue[]
+  readonly $containsAll?: readonly KbJsonValue[]
+  readonly $not?: KbVectorFieldCondition
+}
+
+export type KbVectorFieldCondition = KbJsonValue | readonly KbJsonValue[] | KbVectorFilterOperators
+
+export interface KbVectorFilter {
+  readonly $and?: readonly KbVectorFilter[]
+  readonly $or?: readonly KbVectorFilter[]
+  readonly $not?: KbVectorFilter
+  readonly [field: string]: KbVectorFieldCondition | readonly KbVectorFilter[] | KbVectorFilter | undefined
+}
+
+export type KbVectorFilterFn = (payload: KbJsonValue | undefined) => boolean
+
+export interface KbVectorSearchOptions {
+  topK?: number
+  offset?: number
+  exact?: boolean
+  filter?: KbVectorFilter | KbVectorFilterFn
+}
+
+export interface KbVectorStatsOptions {
+  live?: boolean
+}
+
+export interface KbFulltextNamespaceStats {
+  count: number
+  exists?: boolean
+  docCount?: number
+  deleted?: number
+  memDocs?: number
+  segments?: number
+  bytes?: number
+  loaded?: boolean
+  updatedAt?: number
+  termCount?: number
+  memoryBytes?: number
+}
+
+export interface KbVectorNamespaceStats {
+  count: number
+  exists?: boolean
+  dimension?: number
+  bytes?: number
+  exact?: boolean
+  indexed?: boolean
+  loaded?: boolean
+  quantization?: string
+  mode?: string
+  updatedAt?: number
+  memoryBytes?: number
+  fulltext?: KbFulltextNamespaceStats
+}
+
+export interface KbFulltextItem {
+  id: string
+  fields?: Record<string, string>
+  text?: string
+  tokens?: Record<string, readonly string[]>
+  payload?: KbJsonValue
+}
+
+export interface KbFulltextSearchOptions {
+  topK?: number
+  offset?: number
+  boost?: Record<string, number>
+  loose?: boolean
+  cjkUnigrams?: boolean
+  queryTokens?: readonly string[]
+  filter?: KbVectorFilter | KbVectorFilterFn
+  includePayload?: boolean
+  k1?: number
+  b?: number
+}
+
+export interface KbFulltextHit {
+  id: string
+  score: number
+  payload?: KbJsonValue
+}
+
+/**
+ * Vector store contract compatible with both legacy `@chatluna/vector` (v1.0)
+ * and `@chatluna/vector` v1.2 (`luna-vdb@^1.2.0` hybrid fulltext, structured filter, stats).
+ */
+export interface KbVectorStore {
+  readonly name: string
+  readonly supportsNativeFulltext?: boolean | undefined
+  readonly supportsNativeStats?: boolean | undefined
+  readonly supportsStructuredFilter?: boolean | undefined
+  upsert(ns: string, items: readonly VectorItem[]): Promise<void>
+  search(
+    ns: string,
+    embedding: readonly number[],
+    options?: KbVectorSearchOptions | VectorSearchOptions
+  ): Promise<readonly VectorHit[]>
+  remove(ns: string, ids: readonly string[]): Promise<void>
+  clear(ns: string): Promise<void>
+  count?(ns: string): Promise<number>
+  stats?(ns: string, options?: KbVectorStatsOptions): Promise<KbVectorNamespaceStats>
+  namespaces?(): Promise<readonly string[]>
+  upsertFulltext?(ns: string, items: readonly KbFulltextItem[]): Promise<void>
+  searchFulltext?(
+    ns: string,
+    query: string,
+    options?: KbFulltextSearchOptions
+  ): Promise<readonly KbFulltextHit[]>
+  flush?(ns: string): Promise<boolean>
+  compact?(ns: string): Promise<boolean>
+  dispose(): Promise<void>
 }
 
 export type KbHitMatchSource = 'lexical' | 'vector' | 'hybrid' | 'multimodal_vector'
@@ -515,6 +666,8 @@ export interface KbKbStats extends KbIndexState {
   completedCount: number
   embeddingCompatibleWithActiveEngine: boolean
   expectedEmbeddingModel: string
+  /** Live zero-wake namespace stats from `@chatluna/vector` v1.2 when supported. */
+  vectorStats?: KbVectorNamespaceMetricsEntry
 }
 
 export interface KbDocBrief {
@@ -752,12 +905,42 @@ export interface KbEg2MetricsView {
   nodeB: KbEg2MetricsNodeBView
 }
 
+export interface KbVectorNamespaceMetricsEntry {
+  kbId: string
+  dbChunks: number
+  vectorCount: number
+  fulltextCount: number | null
+  /** `dbChunks - vectorCount` (0 means vector store is in sync with DB chunks). */
+  drift: number
+  /** `dbChunks - fulltextCount`, or null when native fulltext is not active. */
+  fulltextDrift: number | null
+  dimension: number | null
+  exact: boolean | null
+  mode: string | null
+  quantization: string | null
+  vectorBytes: number | null
+  fulltextBytes: number | null
+  fulltextSegments: number | null
+  loaded: boolean | null
+  memoryBytes: number | null
+  fulltextMemoryBytes: number | null
+}
+
+export interface KbVectorEngineMetricsView {
+  backend: string | null
+  fulltextMode: 'native' | 'memory'
+  structuredFilter: boolean
+  statsSupported: boolean
+  namespaces: readonly KbVectorNamespaceMetricsEntry[]
+}
+
 /** Read-only diagnostics payload of `GET /api/kb/metrics` (never contains secrets or document content). */
 export interface KbMetricsView {
   bm25Cache: KbBm25CacheStats
   queues: KbQueuesMetricsView
   reranker: KbMetricsRerankerView
   eg2: KbEg2MetricsView
+  vectorEngine?: KbVectorEngineMetricsView
 }
 
 /** One node result from a candidate EG2 connectivity/dimension smoke test. */
@@ -987,14 +1170,46 @@ export interface KbJobStarted {
   jobId: string
 }
 
-export type {
-  KbJobFailedItem,
-  KbJobKind,
-  KbJobProgress,
-  KbJobStatus,
-  KbJobThroughput,
-  KbJobView
-} from './job-manager.ts'
+export type KbJobKind = 'rebuild_index' | 'rebuild_vectors' | 'transcribe'
+
+export type KbJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+
+export interface KbJobProgress {
+  current: number
+  total: number | null
+  percent: number | null
+  message: string | null
+}
+
+export interface KbJobThroughput {
+  itemsPerSec?: number
+  chunksPerSec?: number
+}
+
+/** One document failure carried by job progress and kept bounded in the job view. */
+export interface KbJobFailedItem {
+  docId: string
+  title?: string
+  reason: string
+}
+
+export interface KbJobView {
+  id: string
+  kind: KbJobKind
+  kbId: string | null
+  title: string
+  status: KbJobStatus
+  progress: KbJobProgress
+  result: Record<string, unknown> | null
+  error: string | null
+  createdAt: number
+  startedAt: number | null
+  finishedAt: number | null
+  canCancel: boolean
+  throughput?: KbJobThroughput
+  etaMs?: number
+  failedItems?: readonly KbJobFailedItem[]
+}
 
 export interface KbZipBatchEntryView {
   path: string
@@ -1064,6 +1279,12 @@ export interface KbSearchQueryInput {
   folder?: string
   kind?: KbDocKind
   tags?: readonly string[] | string
+}
+
+declare module 'cordis' {
+  interface Events {
+    ready(): void
+  }
 }
 
 declare module '@cordisjs/plugin-database' {

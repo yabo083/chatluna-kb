@@ -5,9 +5,9 @@ import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import { KbService } from '../src/service.ts'
-import { InvalidArgumentError } from '../src/policy/acl.ts'
+import { InvalidArgumentError } from '../src/infra/policy/acl.ts'
 import {
   chunkDocument,
   chunkIndexText,
@@ -15,7 +15,7 @@ import {
   parseWikiLinks,
   replaceInlineImages,
   scanInlineImages
-} from '../src/chunker.ts'
+} from '../src/infra/chunker.ts'
 import {
   composeObsidianMarkdown,
   createObsidianResolver,
@@ -31,7 +31,7 @@ import {
   stripImageTokens,
   stripObsidianComments,
   stripObsidianCommentsAcrossChunks
-} from '../src/obsidian.ts'
+} from '../src/infra/obsidian.ts'
 
 const STUBS = new Map([
   [
@@ -107,7 +107,7 @@ registerHooks({
     return nextResolve(specifier, context)
   }
 })
-const { registerKbRoutes } = await import('../src/routes.ts')
+const { registerKbRoutes } = await import('../src/http/routes.ts')
 
 const encoder = new TextEncoder()
 
@@ -665,7 +665,7 @@ test('content-derived anchors fuse child vision notes across chunks and survive 
     assert.deepEqual(anchor.assetIds, [child.id])
 
     // Content-derived anchors survive index rebuilds (cold ensureKbIndex path).
-    env.service.invalidateKb('kb1')
+    env.service.index.invalidateKb('kb1')
     const cold = await env.service.search({ kbId: 'kb1', query: 'ZEBRAANCHOR', mode: 'keyword', k: 8 })
     assert.ok(cold.hits.length > 0)
     assert.ok(cold.hits.some((hit) => tokenChunks.some((chunk) => chunk.id === hit.chunkId && hit.assetIds?.[0] === child.id)))
@@ -950,7 +950,7 @@ test('raw chunks keep cross-chunk comments while BM25 index text drops them cons
     for (const query of ['alpha', 'beta', 'VisibleMiddle', 'fenced']) {
       assert.ok((await env.service.search({ kbId: 'kb1', query, mode: 'keyword', k: 5 })).hits.length > 0, `warm ${query}`)
     }
-    env.service.invalidateKb('kb1')
+    env.service.index.invalidateKb('kb1')
     for (const query of ['CROSSHIDDEN1', 'CROSSHIDDEN8', 'zeta']) {
       assert.equal((await env.service.search({ kbId: 'kb1', query, mode: 'keyword', k: 5 })).hits.length, 0, `cold ${query}`)
     }
@@ -1535,7 +1535,7 @@ test('cold and warm anchor fusion never leaks another document child vision note
     assert.ok(warm.hits.some((hit) => hit.docId === docA.doc.id))
     assert.equal(warm.hits.some((hit) => hit.docId === docB.doc.id), false)
 
-    env.service.invalidateKb('kb1')
+    env.service.index.invalidateKb('kb1')
     const cold = await env.service.search({ kbId: 'kb1', query: 'LEAKNOTE', mode: 'keyword', k: 8 })
     assert.ok(cold.hits.some((hit) => hit.docId === docA.doc.id))
     assert.equal(cold.hits.some((hit) => hit.docId === docB.doc.id), false)
@@ -1563,7 +1563,7 @@ test('standalone asset vision fusion follows token references on warm and cold i
     assert.ok(warmHit !== undefined)
     assert.deepEqual(warmHit.assetIds, [image.doc.id])
 
-    env.service.invalidateKb('kb1')
+    env.service.index.invalidateKb('kb1')
     const cold = await env.service.search({ kbId: 'kb1', query: 'SOLONOTE', mode: 'keyword', k: 8 })
     const coldHit = cold.hits.find((hit) => hit.docId === note.doc.id)
     assert.ok(coldHit !== undefined)
@@ -1601,7 +1601,7 @@ test('cold cache assetRefs batches media lookups instead of per-id getDocument',
       title: 'Cold Ghosts',
       content: `${ghosts} real [[kb-img:${real.doc.id}]]`
     })
-    env.service.invalidateKb('kb1')
+    env.service.index.invalidateKb('kb1')
     const originalGetDocument = env.store.getDocument.bind(env.store)
     let getDocumentCalls = 0
     env.store.getDocument = async (...args) => {

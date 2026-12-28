@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { OWNER_SYSTEM_RULE_ID, WILDCARD, resolveScope } from '../src/policy/scope.ts'
+import { OWNER_SYSTEM_RULE_ID, WILDCARD, resolveScope } from '../src/infra/policy/scope.ts'
 
 function permissionsAt(level) {
   return {

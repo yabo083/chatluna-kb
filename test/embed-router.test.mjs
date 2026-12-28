@@ -13,11 +13,11 @@ import {
   Eg2EmbedRouter,
   formatEg2DocumentText,
   formatEg2QueryText
-} from '../src/embed-router.ts'
+} from '../src/runtime/embed-router.ts'
 import { KB_SETTINGS_DEFAULTS } from '../src/types.ts'
 import { KbService } from '../src/service.ts'
-import { KbStore } from '../src/store.ts'
-import { InvalidArgumentError } from '../src/policy/acl.ts'
+import { KbStore } from '../src/runtime/store.ts'
+import { InvalidArgumentError } from '../src/infra/policy/acl.ts'
 
 const A_URL = 'http://node-a.test'
 const B_URL = 'http://node-b.test'
@@ -1467,7 +1467,7 @@ test('service integration: defaults, masking, persistence, router sync, and lega
     })
 
     // Legacy @embed path untouched by EG2.
-    const legacy = await service.embedTexts(['legacy text'], 'kb1')
+    const legacy = await service.rt.embedTexts(['legacy text'], 'kb1')
     assert.deepEqual(legacy, [[1, 0, 0]])
     assert.deepEqual(embedCalls, [{ texts: ['legacy text'], model: 'test:embed' }])
     assert.equal(mock.calls.length, 0)

@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import { KbService } from '../src/service.ts'
-import { ParserError, parseJob } from '../src/parser-worker.ts'
-import { MAX_ZIP_UNCOMPRESSED_BYTES, SecurityError } from '../src/security.ts'
-import { InvalidArgumentError } from '../src/policy/acl.ts'
-import { friendlyErrorCode, friendlyErrorMessage } from '../src/friendly-error.ts'
+import { ParserError, parseJob } from '../src/media/parsers/worker.ts'
+import { MAX_ZIP_UNCOMPRESSED_BYTES, SecurityError } from '../src/infra/security.ts'
+import { InvalidArgumentError } from '../src/infra/policy/acl.ts'
+import { friendlyErrorCode, friendlyErrorMessage } from '../src/infra/friendly-error.ts'
 
 const encoder = new TextEncoder()
 

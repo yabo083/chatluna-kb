@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseExtraFormat, parseRtfBytes } from '../src/parser-extra.ts'
-import { SecurityError, ZipBombError, MAX_ZIP_UNCOMPRESSED_BYTES } from '../src/security.ts'
+import { parseExtraFormat, parseRtfBytes } from '../src/media/parsers/extra.ts'
+import { SecurityError, ZipBombError, MAX_ZIP_UNCOMPRESSED_BYTES } from '../src/infra/security.ts'
 
 const encoder = new TextEncoder()
 
@@ -87,8 +87,8 @@ function patchFirstCentralUncompressedSize(zipBytes, size) {
   throw new Error('central directory not found')
 }
 
-function parseFormat(ext, bytes, mime = '') {
-  const doc = parseExtraFormat({ ext, bytes, fileName: `sample.${ext}`, mime })
+async function parseFormat(ext, bytes, mime = '') {
+  const doc = await parseExtraFormat({ ext, bytes, fileName: `sample.${ext}`, mime })
   assert.ok(doc, `expected a ParsedDocument for .${ext}`)
   return doc
 }
@@ -97,7 +97,7 @@ function parseFormat(ext, bytes, mime = '') {
 // RTF
 // ---------------------------------------------------------------------------
 
-test('RTF handles unicode escapes, GBK hex escapes, cp1252 and skipped destinations', () => {
+test('RTF handles unicode escapes, GBK hex escapes, cp1252 and skipped destinations', async () => {
   const unicode = '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Arial;}}{\\colortbl;\\red0\\green0\\blue0;}\\pard \\uc1\\u20320?\\u22909?\\uc2\\u-28711?? \\par Second\\line Line\\tab Tab}'
   const out = parseRtfBytes(encoder.encode(unicode))
   assert.ok(out.includes('你好'))
@@ -124,13 +124,13 @@ test('RTF handles unicode escapes, GBK hex escapes, cp1252 and skipped destinati
   assert.equal(skipped.includes('StyleName'), false)
   assert.equal(skipped.includes('generator'), false)
 
-  const doc = parseFormat('rtf', encoder.encode('{\\rtf1\\ansi Hello RTF}'), 'application/rtf')
+  const doc = await parseFormat('rtf', encoder.encode('{\\rtf1\\ansi Hello RTF}'), 'application/rtf')
   assert.equal(doc.status, 'completed')
   assert.equal(doc.kind, 'text')
   assert.equal(doc.mime, 'application/rtf')
   assert.ok(doc.content.includes('Hello RTF'))
 
-  const empty = parseFormat('rtf', encoder.encode('{\\rtf1\\ansi}'))
+  const empty = await parseFormat('rtf', encoder.encode('{\\rtf1\\ansi}'))
   assert.equal(empty.status, 'failed')
   assert.ok((empty.errorMessage ?? '').length > 0)
 
@@ -191,8 +191,8 @@ function fontEncryptionXml(algorithm = 'http://www.idpf.org/2008/embedding', uri
   return `<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:enc="http://www.w3.org/2001/04/xmlenc#"><enc:EncryptedData><enc:EncryptionMethod Algorithm="${algorithm}"/><enc:CipherData><enc:CipherReference URI="${uri}"/></enc:CipherData></enc:EncryptedData></encryption>`
 }
 
-test('EPUB reads spine order, resolves relative paths safely and strips boilerplate', () => {
-  const doc = parseFormat('epub', buildEpub(), 'application/epub+zip')
+test('EPUB reads spine order, resolves relative paths safely and strips boilerplate', async () => {
+  const doc = await parseFormat('epub', buildEpub(), 'application/epub+zip')
   assert.equal(doc.status, 'completed')
   assert.equal(doc.kind, 'text')
   assert.ok(doc.content.includes('# Chapter One'))
@@ -208,36 +208,36 @@ test('EPUB reads spine order, resolves relative paths safely and strips boilerpl
   assert.equal(doc.content.includes('bad()'), false)
 })
 
-test('EPUB rejects DRM encryption.xml and zip bombs', () => {
-  assert.throws(
-    () => parseFormat('epub', buildEpub({ encrypted: true })),
+test('EPUB rejects DRM encryption.xml and zip bombs', async () => {
+  await assert.rejects(
+    parseFormat('epub', buildEpub({ encrypted: true })),
     (error) => error instanceof SecurityError && error.code === 'EPUB_ENCRYPTED'
   )
-  assert.throws(
-    () => parseFormat('epub', buildEpub({ encryptionXml: fontEncryptionXml('http://www.idpf.org/2008/embedding', 'OEBPS/ch1.xhtml') })),
+  await assert.rejects(
+    parseFormat('epub', buildEpub({ encryptionXml: fontEncryptionXml('http://www.idpf.org/2008/embedding', 'OEBPS/ch1.xhtml') })),
     (error) => error instanceof SecurityError && error.code === 'EPUB_ENCRYPTED'
   )
-  assert.throws(
-    () => parseFormat('epub', buildEpub({ encryptionXml: fontEncryptionXml('http://www.w3.org/2001/04/xmlenc#aes128-cbc', 'OEBPS/fonts/font.otf') })),
+  await assert.rejects(
+    parseFormat('epub', buildEpub({ encryptionXml: fontEncryptionXml('http://www.w3.org/2001/04/xmlenc#aes128-cbc', 'OEBPS/fonts/font.otf') })),
     (error) => error instanceof SecurityError && error.code === 'EPUB_ENCRYPTED'
   )
   const bomb = patchFirstCentralUncompressedSize(buildEpub(), MAX_ZIP_UNCOMPRESSED_BYTES + 1)
-  assert.throws(
-    () => parseFormat('epub', bomb),
+  await assert.rejects(
+    parseFormat('epub', bomb),
     (error) => error instanceof ZipBombError && error.code === 'ZIP_BOMB'
   )
 })
 
-test('EPUB allows standard font obfuscation for font resources', () => {
-  const idpf = parseFormat('epub', buildEpub({ encryptionXml: fontEncryptionXml() }))
+test('EPUB allows standard font obfuscation for font resources', async () => {
+  const idpf = await parseFormat('epub', buildEpub({ encryptionXml: fontEncryptionXml() }))
   assert.equal(idpf.status, 'completed')
   assert.ok(idpf.content.includes('# Chapter One'))
-  const adobe = parseFormat(
+  const adobe = await parseFormat(
     'epub',
     buildEpub({ encryptionXml: fontEncryptionXml('http://ns.adobe.com/pdf/enc#RC', 'OEBPS/fonts/font.otf') })
   )
   assert.equal(adobe.status, 'completed')
-  const manifestFont = parseFormat(
+  const manifestFont = await parseFormat(
     'epub',
     buildEpub({ encryptionXml: fontEncryptionXml('http://www.idpf.org/2008/embedding', 'OEBPS/fonts/font.bin') })
   )
@@ -259,7 +259,7 @@ function buildOdf(contentXml, { encrypted = false } = {}) {
   ])
 }
 
-test('ODT extracts headings, paragraphs, nested lists and table cells', () => {
+test('ODT extracts headings, paragraphs, nested lists and table cells', async () => {
   const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
 <office:body><office:text>
@@ -276,7 +276,7 @@ test('ODT extracts headings, paragraphs, nested lists and table cells', () => {
 </table:table>
 </office:text></office:body>
 </office:document-content>`
-  const doc = parseFormat('odt', buildOdf(contentXml))
+  const doc = await parseFormat('odt', buildOdf(contentXml))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('# 主标题 / Main Title'))
   assert.ok(doc.content.includes('Intro paragraph with inline text.'))
@@ -286,17 +286,17 @@ test('ODT extracts headings, paragraphs, nested lists and table cells', () => {
   assert.ok(doc.content.includes('Cell 1 | Cell 2'))
 })
 
-test('ODF rejects encrypted manifests and empty content fails friendly', () => {
-  assert.throws(
-    () => parseFormat('odt', buildOdf('<office:document-content/>', { encrypted: true })),
+test('ODF rejects encrypted manifests and empty content fails friendly', async () => {
+  await assert.rejects(
+    parseFormat('odt', buildOdf('<office:document-content/>', { encrypted: true })),
     (error) => error instanceof SecurityError && error.code === 'OFFICE_ENCRYPTED'
   )
-  const empty = parseFormat('odt', buildOdf('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>'))
+  const empty = await parseFormat('odt', buildOdf('<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>'))
   assert.equal(empty.status, 'failed')
   assert.ok((empty.errorMessage ?? '').length > 0)
 })
 
-test('ODS renders sheet headings and tab-separated rows', () => {
+test('ODS renders sheet headings and tab-separated rows', async () => {
   const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
 <office:body><office:spreadsheet>
@@ -309,7 +309,7 @@ test('ODS renders sheet headings and tab-separated rows', () => {
 </table:table>
 </office:spreadsheet></office:body>
 </office:document-content>`
-  const doc = parseFormat('ods', buildOdf(contentXml))
+  const doc = await parseFormat('ods', buildOdf(contentXml))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('## Sales'))
   assert.ok(doc.content.includes('Name\tQ1'))
@@ -318,7 +318,7 @@ test('ODS renders sheet headings and tab-separated rows', () => {
   assert.ok(doc.content.indexOf('## Sales') < doc.content.indexOf('## Summary'))
 })
 
-test('ODP renders pages, text boxes and speaker notes', () => {
+test('ODP renders pages, text boxes and speaker notes', async () => {
   const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0">
 <office:body><office:presentation>
@@ -331,7 +331,7 @@ test('ODP renders pages, text boxes and speaker notes', () => {
 </draw:page>
 </office:presentation></office:body>
 </office:document-content>`
-  const doc = parseFormat('odp', buildOdf(contentXml))
+  const doc = await parseFormat('odp', buildOdf(contentXml))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('## Intro'))
   assert.ok(doc.content.includes('Slide body'))
@@ -346,7 +346,7 @@ test('ODP renders pages, text boxes and speaker notes', () => {
 // Outlines: MM / OPML
 // ---------------------------------------------------------------------------
 
-test('FreeMind and OPML render indented markdown outlines', () => {
+test('FreeMind and OPML render indented markdown outlines', async () => {
   const mm = `<?xml version="1.0"?>
 <map version="1.0.1">
 <node TEXT="Root">
@@ -354,7 +354,7 @@ test('FreeMind and OPML render indented markdown outlines', () => {
  <node TEXT="Branch B"/>
 </node>
 </map>`
-  const mmDoc = parseFormat('mm', encoder.encode(mm))
+  const mmDoc = await parseFormat('mm', encoder.encode(mm))
   assert.equal(mmDoc.status, 'completed')
   const mmLines = mmDoc.content.split('\n')
   assert.deepEqual(mmLines, ['- Root', '  - Branch A', '    - Leaf A1', '  - Branch B'])
@@ -364,7 +364,7 @@ test('FreeMind and OPML render indented markdown outlines', () => {
 <outline text="Tech"><outline title="JavaScript"><outline text="Node"/></outline></outline>
 <outline _title="Fallback"/>
 </body></opml>`
-  const opmlDoc = parseFormat('opml', encoder.encode(opml))
+  const opmlDoc = await parseFormat('opml', encoder.encode(opml))
   assert.equal(opmlDoc.status, 'completed')
   assert.deepEqual(opmlDoc.content.split('\n'), [
     '- Tech',
@@ -378,13 +378,13 @@ test('FreeMind and OPML render indented markdown outlines', () => {
 // Subtitles
 // ---------------------------------------------------------------------------
 
-test('SRT decodes GBK and UTF-16LE input through shared text sniffing', () => {
+test('SRT decodes GBK and UTF-16LE input through shared text sniffing', async () => {
   const gbkBytes = Buffer.concat([
     Buffer.from('1\r\n00:00:01,000 --> 00:00:02,000\r\n', 'latin1'),
     Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0xca, 0xc0, 0xbd, 0xe7]),
     Buffer.from('\r\n', 'latin1')
   ])
-  const gbkDoc = parseFormat('srt', new Uint8Array(gbkBytes))
+  const gbkDoc = await parseFormat('srt', new Uint8Array(gbkBytes))
   assert.equal(gbkDoc.status, 'completed')
   assert.ok(gbkDoc.content.includes('你好世界'))
   assert.equal(gbkDoc.content.includes('-->'), false)
@@ -392,33 +392,33 @@ test('SRT decodes GBK and UTF-16LE input through shared text sniffing', () => {
 
   const utf16Text = '1\r\n00:00:01,000 --> 00:00:02,000\r\nHello UTF16\r\n'
   const utf16Bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(utf16Text, 'utf16le')])
-  const utf16Doc = parseFormat('srt', new Uint8Array(utf16Bytes))
+  const utf16Doc = await parseFormat('srt', new Uint8Array(utf16Bytes))
   assert.equal(utf16Doc.status, 'completed')
   assert.ok(utf16Doc.content.includes('Hello UTF16'))
   assert.equal(utf16Doc.content.includes('00:00:01'), false)
 })
 
-test('subtitle cleanup preserves plain braces while stripping override tags', () => {
+test('subtitle cleanup preserves plain braces while stripping override tags', async () => {
   const srt = '1\r\n00:00:01,000 --> 00:00:02,000\r\nUse {curly} braces and {\\an8}tag\r\n'
-  const srtDoc = parseFormat('srt', encoder.encode(srt))
+  const srtDoc = await parseFormat('srt', encoder.encode(srt))
   assert.equal(srtDoc.status, 'completed')
   assert.ok(srtDoc.content.includes('Use {curly} braces and tag'))
   assert.equal(srtDoc.content.includes('{\\an8}'), false)
 
   const vtt = 'WEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.000\r\nKeep {vtt} text {\\an8}fine\r\n'
-  const vttDoc = parseFormat('vtt', encoder.encode(vtt))
+  const vttDoc = await parseFormat('vtt', encoder.encode(vtt))
   assert.equal(vttDoc.status, 'completed')
   assert.ok(vttDoc.content.includes('Keep {vtt} text fine'))
   assert.equal(vttDoc.content.includes('{\\an8}'), false)
 
   const lrc = '[00:00:01.00]Keep {lrc} lyric {\\an8}clean\r\n'
-  const lrcDoc = parseFormat('lrc', encoder.encode(lrc))
+  const lrcDoc = await parseFormat('lrc', encoder.encode(lrc))
   assert.equal(lrcDoc.status, 'completed')
   assert.ok(lrcDoc.content.includes('Keep {lrc} lyric clean'))
   assert.equal(lrcDoc.content.includes('{\\an8}'), false)
 })
 
-test('SRT strips timestamps/tags, decodes entities and dedupes adjacent duplicates', () => {
+test('SRT strips timestamps/tags, decodes entities and dedupes adjacent duplicates', async () => {
   const srt = `1
 00:00:01,000 --> 00:00:02,000
 <i>Hello</i> &amp; welcome
@@ -431,7 +431,7 @@ test('SRT strips timestamps/tags, decodes entities and dedupes adjacent duplicat
 00:00:04,000 --> 00:00:05,000
 Second cue.
 `
-  const doc = parseFormat('srt', encoder.encode(srt))
+  const doc = await parseFormat('srt', encoder.encode(srt))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('Hello & welcome'))
   assert.ok(doc.content.includes('Second cue.'))
@@ -441,7 +441,7 @@ Second cue.
   assert.equal(doc.content.includes('<i>'), false)
 })
 
-test('VTT strips header, NOTE blocks, voice tags and timestamps', () => {
+test('VTT strips header, NOTE blocks, voice tags and timestamps', async () => {
   const vtt = `WEBVTT
 
 NOTE this is a note
@@ -453,7 +453,7 @@ cue-1
 00:00:03.000 --> 00:00:04.000
 Next line &amp; more
 `
-  const doc = parseFormat('vtt', encoder.encode(vtt))
+  const doc = await parseFormat('vtt', encoder.encode(vtt))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('Visible caption'))
   assert.ok(doc.content.includes('Next line & more'))
@@ -462,7 +462,7 @@ Next line &amp; more
   }
 })
 
-test('ASS keeps only Dialogue text from Events and strips override tags', () => {
+test('ASS keeps only Dialogue text from Events and strips override tags', async () => {
   const ass = `[Script Info]
 Title: Should not appear
 
@@ -472,7 +472,7 @@ Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\an8}Hello\\NWorld
 Comment: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hidden comment
 Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,Second, with comma
 `
-  const doc = parseFormat('ass', encoder.encode(ass))
+  const doc = await parseFormat('ass', encoder.encode(ass))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('Hello World'))
   assert.ok(doc.content.includes('Second, with comma'))
@@ -481,14 +481,14 @@ Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,Second, with comma
   }
 })
 
-test('LRC sorts timed lines, handles inline timestamps and drops metadata', () => {
+test('LRC sorts timed lines, handles inline timestamps and drops metadata', async () => {
   const lrc = `[ti:My Song]
 [ar:Artist]
 [00:00:01.00]First line
 [00:00:03.00][00:00:05.00]Repeated chorus
 [00:00:02.00]Second line
 `
-  const doc = parseFormat('lrc', encoder.encode(lrc))
+  const doc = await parseFormat('lrc', encoder.encode(lrc))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('First line'))
   assert.ok(doc.content.includes('Second line'))
@@ -504,7 +504,7 @@ test('LRC sorts timed lines, handles inline timestamps and drops metadata', () =
 // EML
 // ---------------------------------------------------------------------------
 
-test('EML decodes multipart, base64 GBK, RFC2047 headers and skips attachments', () => {
+test('EML decodes multipart, base64 GBK, RFC2047 headers and skips attachments', async () => {
   const subject = `=?UTF-8?B?${Buffer.from('测试邮件', 'utf8').toString('base64')}?=`
   const gbkBody = Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 0x2c, 0xca, 0xc0, 0xbd, 0xe7]).toString('base64')
   const htmlBody = Buffer.from('<html><body><p>HTML fallback</p><script>evil()</script></body></html>', 'utf8').toString('base64')
@@ -539,7 +539,7 @@ test('EML decodes multipart, base64 GBK, RFC2047 headers and skips attachments',
     '--outer--',
     ''
   ].join('\r\n')
-  const doc = parseFormat('eml', encoder.encode(eml), 'message/rfc822')
+  const doc = await parseFormat('eml', encoder.encode(eml), 'message/rfc822')
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('Subject: 测试邮件'))
   assert.ok(doc.content.includes('From: Alice ✓'))
@@ -551,7 +551,7 @@ test('EML decodes multipart, base64 GBK, RFC2047 headers and skips attachments',
   assert.equal(doc.content.includes('evil()'), false)
 })
 
-test('EML decodes quoted-printable GB18030 bodies and falls back to HTML', () => {
+test('EML decodes quoted-printable GB18030 bodies and falls back to HTML', async () => {
   const eml = [
     'Subject: =?utf-8?Q?Hello_=E4=B8=96=E7=95=8C?=',
     'Content-Type: text/plain; charset=gb18030',
@@ -560,7 +560,7 @@ test('EML decodes quoted-printable GB18030 bodies and falls back to HTML', () =>
     '=C4=E3=BA=C3=',
     '=CA=C0=BD=E7'
   ].join('\r\n')
-  const doc = parseFormat('eml', encoder.encode(eml))
+  const doc = await parseFormat('eml', encoder.encode(eml))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('Subject: Hello 世界'))
   assert.ok(doc.content.includes('你好世界'))
@@ -571,7 +571,7 @@ test('EML decodes quoted-printable GB18030 bodies and falls back to HTML', () =>
     '',
     '<html><body><h1>Heading</h1><p>Body &amp; text</p></body></html>'
   ].join('\r\n')
-  const htmlDoc = parseFormat('eml', encoder.encode(htmlOnly))
+  const htmlDoc = await parseFormat('eml', encoder.encode(htmlOnly))
   assert.equal(htmlDoc.status, 'completed')
   assert.ok(htmlDoc.content.includes('# Heading'))
   assert.ok(htmlDoc.content.includes('Body & text'))
@@ -581,7 +581,7 @@ test('EML decodes quoted-printable GB18030 bodies and falls back to HTML', () =>
 // ICS
 // ---------------------------------------------------------------------------
 
-test('ICS unfolds lines, formats dates, skips VALARM and sets docDate', () => {
+test('ICS unfolds lines, formats dates, skips VALARM and sets docDate', async () => {
   const ics = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -600,7 +600,7 @@ test('ICS unfolds lines, formats dates, skips VALARM and sets docDate', () => {
     'END:VEVENT',
     'END:VCALENDAR'
   ].join('\r\n')
-  const doc = parseFormat('ics', encoder.encode(ics), 'text/calendar')
+  const doc = await parseFormat('ics', encoder.encode(ics), 'text/calendar')
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('## 团队会议'))
   assert.ok(doc.content.includes('2024-03-05 09:30 UTC'))
@@ -616,7 +616,7 @@ test('ICS unfolds lines, formats dates, skips VALARM and sets docDate', () => {
 // IPYNB
 // ---------------------------------------------------------------------------
 
-test('IPYNB renders markdown, fenced code, outputs, errors and omits image base64', () => {
+test('IPYNB renders markdown, fenced code, outputs, errors and omits image base64', async () => {
   const notebook = {
     cells: [
       {
@@ -643,7 +643,7 @@ test('IPYNB renders markdown, fenced code, outputs, errors and omits image base6
       }
     ]
   }
-  const doc = parseFormat('ipynb', encoder.encode(JSON.stringify(notebook)))
+  const doc = await parseFormat('ipynb', encoder.encode(JSON.stringify(notebook)))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('# Demo'))
   assert.ok(doc.content.includes('Some **desc**'))
@@ -657,7 +657,7 @@ test('IPYNB renders markdown, fenced code, outputs, errors and omits image base6
   assert.equal(doc.content.includes('\u001b['), false)
 })
 
-test('IPYNB caps long outputs and invalid notebooks fail friendly', () => {
+test('IPYNB caps long outputs and invalid notebooks fail friendly', async () => {
   const notebook = {
     cells: [
       {
@@ -668,12 +668,12 @@ test('IPYNB caps long outputs and invalid notebooks fail friendly', () => {
       }
     ]
   }
-  const doc = parseFormat('ipynb', encoder.encode(JSON.stringify(notebook)))
+  const doc = await parseFormat('ipynb', encoder.encode(JSON.stringify(notebook)))
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('… [已截断 / truncated]'))
   assert.equal(doc.content.includes('B'.repeat(20_050)), false)
 
-  const broken = parseFormat('ipynb', encoder.encode('{ not json'))
+  const broken = await parseFormat('ipynb', encoder.encode('{ not json'))
   assert.equal(broken.status, 'failed')
   assert.ok((broken.errorMessage ?? '').includes('IPYNB'))
 })
@@ -682,10 +682,10 @@ test('IPYNB caps long outputs and invalid notebooks fail friendly', () => {
 // Pathological input bounds
 // ---------------------------------------------------------------------------
 
-test('HTML cleanup stays linear on unclosed script and tag floods', () => {
+test('HTML cleanup stays linear on unclosed script and tag floods', async () => {
   const scriptHtml = '<p>Visible</p>' + '<script>'.repeat(20_000) + 'tail'
   const startedScript = Date.now()
-  const scriptDoc = parseFormat(
+  const scriptDoc = await parseFormat(
     'eml',
     encoder.encode('Subject: a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n' + scriptHtml)
   )
@@ -696,7 +696,7 @@ test('HTML cleanup stays linear on unclosed script and tag floods', () => {
 
   const tagHtml = '<p>Still</p>' + '<a '.repeat(50_000) + 'unclosed'
   const startedTags = Date.now()
-  const tagDoc = parseFormat(
+  const tagDoc = await parseFormat(
     'eml',
     encoder.encode('Subject: b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n' + tagHtml)
   )
@@ -707,18 +707,18 @@ test('HTML cleanup stays linear on unclosed script and tag floods', () => {
 
   const srtFlood = '1\r\n00:00:01,000 --> 00:00:02,000\r\n' + '<a '.repeat(50_000) + 'tail text\r\n'
   const startedSrt = Date.now()
-  const srtDoc = parseFormat('srt', encoder.encode(srtFlood))
+  const srtDoc = await parseFormat('srt', encoder.encode(srtFlood))
   const srtElapsed = Date.now() - startedSrt
   assert.equal(srtDoc.status, 'completed')
   assert.ok(srtDoc.content.includes('tail text'))
   assert.ok(srtElapsed < 1000, `subtitle tag flood took ${srtElapsed}ms`)
 })
 
-test('XML attribute parsing is linear on a 160KB attribute without equals', () => {
+test('XML attribute parsing is linear on a 160KB attribute without equals', async () => {
   const huge = 'J'.repeat(160_000)
   const mm = `<map><node TEXT="Root" ${huge}><node TEXT="Child"/></node></map>`
   const started = Date.now()
-  const doc = parseFormat('mm', encoder.encode(mm))
+  const doc = await parseFormat('mm', encoder.encode(mm))
   const elapsed = Date.now() - started
   assert.equal(doc.status, 'completed')
   assert.ok(doc.content.includes('- Root'))
@@ -726,7 +726,7 @@ test('XML attribute parsing is linear on a 160KB attribute without equals', () =
   assert.ok(elapsed < 1000, `malformed attr took ${elapsed}ms`)
 
   const valid = '<map><node TEXT="Root" ID="123"><node TEXT="Child"/></node></map>'
-  const validDoc = parseFormat('mm', encoder.encode(valid))
+  const validDoc = await parseFormat('mm', encoder.encode(valid))
   assert.equal(validDoc.status, 'completed')
   assert.ok(validDoc.content.includes('- Root'))
   assert.ok(validDoc.content.includes('  - Child'))
@@ -736,15 +736,15 @@ test('XML attribute parsing is linear on a 160KB attribute without equals', () =
 // Dispatch edges
 // ---------------------------------------------------------------------------
 
-test('unsupported extensions return undefined and empty recognized formats fail', () => {
-  assert.equal(parseExtraFormat({ ext: 'exe', bytes: new Uint8Array([1, 2]), fileName: 'a.exe', mime: '' }), undefined)
-  assert.equal(parseExtraFormat({ ext: 'md', bytes: encoder.encode('# hi'), fileName: 'a.md', mime: '' }), undefined)
+test('unsupported extensions return undefined and empty recognized formats fail', async () => {
+  assert.equal(await parseExtraFormat({ ext: 'exe', bytes: new Uint8Array([1, 2]), fileName: 'a.exe', mime: '' }), undefined)
+  assert.equal(await parseExtraFormat({ ext: 'md', bytes: encoder.encode('# hi'), fileName: 'a.md', mime: '' }), undefined)
 
-  const emptySrt = parseFormat('srt', encoder.encode(''))
+  const emptySrt = await parseFormat('srt', encoder.encode(''))
   assert.equal(emptySrt.status, 'failed')
   assert.ok((emptySrt.errorMessage ?? '').length > 0)
 
-  const missingContent = parseFormat(
+  const missingContent = await parseFormat(
     'odt',
     buildZip([
       { name: 'mimetype', data: 'application/vnd.oasis.opendocument.text' },

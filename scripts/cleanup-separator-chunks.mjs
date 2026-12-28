@@ -16,7 +16,7 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { isSeparatorOnlyText } from '../src/chunker.ts'
+import { isSeparatorOnlyText } from '../src/infra/chunker.ts'
 
 function parseArgs(argv) {
   const options = { db: '', apply: false, help: false }

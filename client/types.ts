@@ -355,6 +355,7 @@ export interface KbEg2TestRequest {
   textUrl?: string
   multimodalUrl?: string
   apiKey?: string
+  requireMultimodal?: boolean
 }
 
 export interface KbEg2TestResultView {
@@ -481,12 +482,40 @@ export interface KbEg2MetricsView {
   nodeB: KbEg2MetricsNodeBView
 }
 
+export interface KbVectorNamespaceMetricsEntry {
+  kbId: string
+  dbChunks: number
+  vectorCount: number
+  fulltextCount: number | null
+  drift: number
+  fulltextDrift: number | null
+  dimension: number | null
+  exact: boolean | null
+  mode: string | null
+  quantization: string | null
+  vectorBytes: number | null
+  fulltextBytes: number | null
+  fulltextSegments: number | null
+  loaded: boolean | null
+  memoryBytes: number | null
+  fulltextMemoryBytes: number | null
+}
+
+export interface KbVectorEngineMetricsView {
+  backend: string | null
+  fulltextMode: 'native' | 'memory'
+  structuredFilter: boolean
+  statsSupported: boolean
+  namespaces: readonly KbVectorNamespaceMetricsEntry[]
+}
+
 /** Read-only diagnostics payload of `GET /api/kb/metrics`. */
 export interface KbMetricsView {
   bm25Cache: KbBm25CacheStats
   queues: KbQueuesMetricsView
   reranker: KbMetricsRerankerView
   eg2: KbEg2MetricsView
+  vectorEngine?: KbVectorEngineMetricsView
 }
 
 export interface KbSettings {

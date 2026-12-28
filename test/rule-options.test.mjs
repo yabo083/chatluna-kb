@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-const { collectRuleOptions, projectRuleOptions } = await import('../src/rule-options.ts')
+const { collectRuleOptions, projectRuleOptions } = await import('../src/http/rule-options.ts')
 
 test('projectRuleOptions cleans, clamps, dedupes and bounds option lists', () => {
   assert.deepEqual(projectRuleOptions(undefined), { platforms: [], guilds: [], users: [], kbs: [] })

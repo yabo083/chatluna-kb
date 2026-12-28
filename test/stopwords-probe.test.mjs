@@ -7,8 +7,8 @@ import {
   PROBE_MIN_SCORE,
   probeCoverageNeed,
   probeHitAccepted
-} from '../src/bm25.ts'
-import { filterStopTerms, isStopTerm } from '../src/stopwords.ts'
+} from '../src/index/bm25.ts'
+import { filterStopTerms, isStopTerm } from '../src/index/stopwords.ts'
 
 test('stopword filter covers single terms, Han stop bigrams and keeps content words', () => {
   for (const term of ['的', '了', '在', 'the', 'and', 'of', 'this']) {

@@ -6,7 +6,7 @@ import {
   MAX_FOLDER_SUMMARIES,
   normalizeFolderPath,
   summarizeFolders
-} from '../src/folder-path.ts'
+} from '../src/infra/folder-path.ts'
 
 test('normalizeFolderPath: backslashes, duplicate slashes, spaces, leading/trailing and empty input', () => {
   assert.equal(normalizeFolderPath(undefined), '')

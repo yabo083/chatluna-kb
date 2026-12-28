@@ -82,12 +82,12 @@ registerHooks({
   }
 })
 
-const { registerKbRoutes } = await import('../src/routes.ts')
+const { registerKbRoutes } = await import('../src/http/routes.ts')
 const { KbService } = await import('../src/service.ts')
-const { KbStore } = await import('../src/store.ts')
-const { KbJobManager } = await import('../src/job-manager.ts')
-const { Eg2EmbedRouter } = await import('../src/embed-router.ts')
-const { createParserPool } = await import('../src/parser-worker.ts')
+const { KbStore } = await import('../src/runtime/store.ts')
+const { KbJobManager } = await import('../src/runtime/job-manager.ts')
+const { Eg2EmbedRouter } = await import('../src/runtime/embed-router.ts')
+const { createParserPool } = await import('../src/media/parsers/worker.ts')
 
 function matchesQuery(query, row) {
   for (const [key, expected] of Object.entries(query ?? {})) {
@@ -429,7 +429,7 @@ test('GET /api/kb/metrics denies non-admins and returns a sanitized admin snapsh
     assert.equal(result.res.status, 200)
     const metrics = result.res.body
     assert.ok(metrics !== null && typeof metrics === 'object')
-    assert.deepEqual(Object.keys(metrics).sort(), ['bm25Cache', 'eg2', 'queues', 'reranker'])
+    assert.deepEqual(Object.keys(metrics).sort(), ['bm25Cache', 'eg2', 'queues', 'reranker', 'vectorEngine'])
 
     assert.deepEqual(
       Object.keys(metrics.bm25Cache).sort(),

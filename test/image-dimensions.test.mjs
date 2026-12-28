@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import * as dimensionModule from '../src/image-dimensions.ts'
+import * as dimensionModule from '../src/media/parsers/image-dimensions.ts'
 import { KbService } from '../src/service.ts'
-import { KbStore } from '../src/store.ts'
-import { InvalidArgumentError } from '../src/policy/acl.ts'
-import { SecurityError } from '../src/security.ts'
+import { KbStore } from '../src/runtime/store.ts'
+import { InvalidArgumentError } from '../src/infra/policy/acl.ts'
+import { SecurityError } from '../src/infra/security.ts'
 
 const imageDimensionsOf = dimensionModule.imageDimensionsOf ?? dimensionModule.default?.imageDimensionsOf
 

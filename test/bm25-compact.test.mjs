@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Bm25Index, guardQuery, probeCoverageNeed, tokenize } from '../src/bm25.ts'
-import { createReranker } from '../src/rerank.ts'
+import { Bm25Index, guardQuery, probeCoverageNeed, tokenize } from '../src/index/bm25.ts'
+import { createReranker } from '../src/search/rerank.ts'
 
 /** Reference double-storage BM25 implementation matching the original contract. */
 class ReferenceBm25 {

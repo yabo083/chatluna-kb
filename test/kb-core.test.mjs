@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
-import { KbStore } from '../src/store.ts'
+import { KbStore } from '../src/runtime/store.ts'
 import { KB_SETTINGS_DEFAULTS } from '../src/types.ts'
 import {
   KbService,
@@ -21,9 +21,9 @@ import {
   vectorItemId,
   vectorNamespace
 } from '../src/service.ts'
-import { redactSecrets } from '../src/redact.ts'
-import { bindListen, bindVision, MAX_AUDIO_TRANSCRIPT_CHARS } from '../src/multimodal.ts'
-import { Bm25Index, rrfFuse, guardQuery, QUERY_MAX_CHARS, QUERY_MAX_TERMS } from '../src/bm25.ts'
+import { redactSecrets } from '../src/infra/redact.ts'
+import { bindListen, bindVision, MAX_AUDIO_TRANSCRIPT_CHARS } from '../src/infra/multimodal.ts'
+import { Bm25Index, rrfFuse, guardQuery, QUERY_MAX_CHARS, QUERY_MAX_TERMS } from '../src/index/bm25.ts'
 import {
   assertSafeRelativePath,
   assertSafeUpload,
@@ -35,7 +35,7 @@ import {
   SecurityError,
   ZipBombError,
   MAX_ZIP_UNCOMPRESSED_BYTES
-} from '../src/security.ts'
+} from '../src/infra/security.ts'
 import {
   chunkDocument,
   chunkIndexText,
@@ -43,12 +43,12 @@ import {
   parseWikiLinks,
   replaceInlineImages,
   stripImagePlaceholders
-} from '../src/chunker.ts'
-import { createReranker, normalizeRerankConfig, RERANK_DEFAULTS } from '../src/rerank.ts'
-import { resolveScope } from '../src/policy/scope.ts'
-import { resolveKbTarget } from '../src/policy/acl.ts'
-import { RULES_OVERRIDE_ID } from '../src/policy/rules.ts'
-import { friendlyErrorMessage } from '../src/friendly-error.ts'
+} from '../src/infra/chunker.ts'
+import { createReranker, normalizeRerankConfig, RERANK_DEFAULTS } from '../src/search/rerank.ts'
+import { resolveScope } from '../src/infra/policy/scope.ts'
+import { resolveKbTarget } from '../src/infra/policy/acl.ts'
+import { RULES_OVERRIDE_ID } from '../src/infra/policy/rules.ts'
+import { friendlyErrorMessage } from '../src/infra/friendly-error.ts'
 
 class MemoryDb {
   tables = new Map()
@@ -1226,7 +1226,7 @@ test('kb metadata: create/update/override YAML seeds, reject deleting non-empty 
 
     await env.service.updateKb('kb1', { name: 'Renamed Seed', description: 'overridden description' })
     await env.service.refreshKbMeta()
-    const renamed = env.service.findKb('kb1')
+    const renamed = env.service.rt.effectiveKb('kb1')
     assert.equal(renamed?.name, 'Renamed Seed')
     assert.equal(renamed?.description, 'overridden description')
     assert.equal(renamed?.embeddingModel, 'seed:model')
@@ -1251,11 +1251,11 @@ test('kb metadata: create/update/override YAML seeds, reject deleting non-empty 
     assert.equal(docs.length, 1)
     await env.service.deleteDoc(docs[0].id)
     assert.deepEqual(await env.service.deleteKb(created.id), { deleted: true })
-    assert.equal(env.service.findKb(created.id), undefined)
+    assert.equal(env.service.rt.effectiveKb(created.id), undefined)
     assert.equal(env.service.listKbCatalog().some((kb) => kb.id === created.id), false)
 
     assert.deepEqual(await env.service.deleteKb('kb1'), { deleted: true })
-    assert.equal(env.service.findKb('kb1'), undefined)
+    assert.equal(env.service.rt.effectiveKb('kb1'), undefined)
     assert.equal(env.service.listKbCatalog().some((kb) => kb.id === 'kb1'), false)
   } finally {
     env.cleanup()
@@ -2808,8 +2808,8 @@ test('updateDocContent returns before background embedding and keeps warm BM25 c
       return originalListChunksForKb(...args)
     }
     let parserCalls = 0
-    const originalParser = env.service.parser
-    env.service.parser = async (job) => {
+    const originalParser = env.service.rt.parser
+    env.service.rt.parser = async (job) => {
       parserCalls += 1
       return originalParser(job)
     }
@@ -3244,7 +3244,7 @@ test('deleteKb and dispose clear caches, pending vector work and timers', async 
     embedMode = 'ok'
     await env.service.rebuildIndex('kb1')
     await env.service.search({ kbId: 'kb1', query: 'alpha', mode: 'keyword', k: 5 })
-    assert.equal(env.service.indexCache.has('kb1'), true)
+    assert.equal(env.service.index.bm25.indexCache.has('kb1'), true)
 
     embedMode = 'gate'
     await env.service.updateDocContent({
@@ -3256,13 +3256,13 @@ test('deleteKb and dispose clear caches, pending vector work and timers', async 
     env.vector.upsertCalls = 0
     await env.service.deleteDoc('cleanup-doc')
     assert.deepEqual(await env.service.deleteKb('kb1'), { deleted: true })
-    assert.equal(env.service.indexCache.has('kb1'), false)
-    assert.equal(env.service.cacheVersions.has('kb1'), false)
-    assert.equal(env.service.warming.has('kb1'), false)
-    assert.equal(env.service.loadingIndexes.has('kb1'), false)
+    assert.equal(env.service.index.bm25.indexCache.has('kb1'), false)
+    assert.equal(env.service.index.bm25.cacheVersions.has('kb1'), false)
+    assert.equal(env.service.index.bm25.warming.has('kb1'), false)
+    assert.equal(env.service.index.bm25.loadingIndexes.has('kb1'), false)
 
     gate.resolve()
-    await waitFor(() => env.service.vectorSync.states.size === 0, 'vector sync cancellation cleanup')
+    await waitFor(() => env.service.index.vectorSync.states.size === 0, 'vector sync cancellation cleanup')
     assert.equal(env.vector.upsertCalls, 0)
     assert.equal(await env.store.getDocument('cleanup-doc'), undefined)
   } finally {
@@ -3300,14 +3300,14 @@ test('deleteKb and dispose clear caches, pending vector work and timers', async 
     await disposeStarted.promise
     disposeEnv.service.dispose()
     assert.equal(disposeEnv.service.isDisposed, true)
-    assert.equal(disposeEnv.service.indexCache.size, 0)
-    assert.equal(disposeEnv.service.cacheVersions.size, 0)
-    assert.equal(disposeEnv.service.metaRows.size, 0)
-    assert.equal(disposeEnv.service.warming.size, 0)
-    assert.equal(disposeEnv.service.loadingIndexes.size, 0)
-    assert.equal(disposeEnv.service.queues.size, 0)
-    assert.equal(disposeEnv.service.vectorSync.states.size, 0)
-    assert.equal(disposeEnv.service.vectorSync.timeouts.size, 0)
+    assert.equal(disposeEnv.service.index.bm25.indexCache.size, 0)
+    assert.equal(disposeEnv.service.index.bm25.cacheVersions.size, 0)
+    assert.equal(disposeEnv.service.rt.metaRows.size, 0)
+    assert.equal(disposeEnv.service.index.bm25.warming.size, 0)
+    assert.equal(disposeEnv.service.index.bm25.loadingIndexes.size, 0)
+    assert.equal(disposeEnv.service.rt.queues.size, 0)
+    assert.equal(disposeEnv.service.index.vectorSync.states.size, 0)
+    assert.equal(disposeEnv.service.index.vectorSync.timeouts.size, 0)
     disposeGate.resolve()
     await new Promise((resolve) => setImmediate(resolve))
     assert.equal(disposeEnv.vector.upsertCalls, 0)
@@ -3427,7 +3427,7 @@ test('rollback invalidates a cold index cached from the edit window', async () =
         assert.ok(cachedDuringEdit.hits.some((hit) => hit.docId === 'rollback-doc'))
         release.resolve()
         await assert.rejects(edit, /rollback sync failure/)
-        assert.equal(fresh.indexCache.has('kb1'), false)
+        assert.equal(fresh.index.bm25.indexCache.has('kb1'), false)
         const oldHits = await fresh.search({ kbId: 'kb1', query: 'alpha', mode: 'keyword', k: 5 })
         assert.ok(oldHits.hits.some((hit) => hit.docId === 'rollback-doc'))
         const newHits = await fresh.search({ kbId: 'kb1', query: 'newerterm', mode: 'keyword', k: 5 })
@@ -3494,7 +3494,7 @@ test('zero-chunk pending cleanup revalidates the document under the KB queue', a
         meta_json: JSON.stringify({ ...JSON.parse(live.meta_json), vectorPending: true, vectorIndexed: false })
       })
       release.resolve()
-      await waitFor(() => env.service.vectorSync.states.size === 0, 'zero-chunk recheck completion')
+      await waitFor(() => env.service.index.vectorSync.states.size === 0, 'zero-chunk recheck completion')
       const after = await env.store.getDocument('zero-pending')
       const afterMeta = JSON.parse(after.meta_json)
       assert.equal(afterMeta.vectorPending, true)
@@ -3540,8 +3540,8 @@ test('rebuildVectors re-embeds stored chunks without reparsing or changing chunk
     const emptyUpdatedAt = (await env.store.getDocument('doc-empty')).updated_at
 
     let parserCalls = 0
-    const originalParser = env.service.parser
-    env.service.parser = async (job) => {
+    const originalParser = env.service.rt.parser
+    env.service.rt.parser = async (job) => {
       parserCalls += 1
       return originalParser(job)
     }
@@ -3790,7 +3790,7 @@ test('rebuildIndex preserves completed chunks and re-embeds them while still par
       content: '# Pending\n\npending content parsed on rebuild.'
     })
     // Simulate a pre-upgrade row left pending without chunks; ingest now completes immediately.
-    env.service.vectorSync.cancelDoc('kb1', 'pending-doc')
+    env.service.index.vectorSync.cancelDoc('kb1', 'pending-doc')
     const ingestedPending = await env.store.getDocument('pending-doc')
     const ingestedPendingChunks = await env.store.listChunks('pending-doc')
     await env.store.deleteChunksByIds(ingestedPendingChunks.map((chunk) => chunk.id))
@@ -3808,8 +3808,8 @@ test('rebuildIndex preserves completed chunks and re-embeds them while still par
     assert.equal((await env.store.listChunks('pending-doc')).length, 0)
 
     const parsedJobNames = []
-    const originalParser = env.service.parser
-    env.service.parser = async (job) => {
+    const originalParser = env.service.rt.parser
+    env.service.rt.parser = async (job) => {
       parsedJobNames.push(job.fileName)
       if (job.fileName === migratedBefore.file_name) throw new Error('completed document must not be reparsed')
       return originalParser(job)
@@ -3886,7 +3886,7 @@ test('rebuildVectors supersedes in-flight vector sync without losing current vec
     assert.equal(env.vector.clearCalls, 1)
     const removeCallsAfterRebuild = env.vector.removeCalls
     gate.release()
-    await waitFor(() => env.service.vectorSync.states.size === 0, 'stale vector sync completion')
+    await waitFor(() => env.service.index.vectorSync.states.size === 0, 'stale vector sync completion')
     assert.equal(env.vector.removeCalls, removeCallsAfterRebuild)
     assert.deepEqual(
       env.vector.ids('kb:kb1').sort(),
@@ -3940,7 +3940,7 @@ test('rebuildIndex supersedes in-flight vector sync without losing current vecto
     assert.equal(env.vector.clearCalls, 1)
     const removeCallsAfterRebuild = env.vector.removeCalls
     gate.release()
-    await waitFor(() => env.service.vectorSync.states.size === 0, 'stale vector sync completion')
+    await waitFor(() => env.service.index.vectorSync.states.size === 0, 'stale vector sync completion')
     assert.equal(env.vector.removeCalls, removeCallsAfterRebuild)
     assert.deepEqual(
       env.vector.ids('kb:kb1').sort(),
@@ -4138,8 +4138,8 @@ test('stale vector sync cleanup is serialized with a concurrent rebuild', async 
     }
     const cleanupQueued = deferred()
     let watchEnqueue = false
-    const originalEnqueue = env.service.enqueue.bind(env.service)
-    env.service.enqueue = (key, task) => {
+    const originalEnqueue = env.service.rt.enqueue.bind(env.service.rt)
+    env.service.rt.enqueue = (key, task) => {
       if (watchEnqueue && key === 'kb:kb1') {
         watchEnqueue = false
         cleanupQueued.resolve()
@@ -4161,7 +4161,7 @@ test('stale vector sync cleanup is serialized with a concurrent rebuild', async 
     embedRelease.resolve()
     const result = await rebuildPromise
     removeRelease.resolve()
-    await waitFor(() => env.service.vectorSync.states.size === 0, 'atomic cleanup completion')
+    await waitFor(() => env.service.index.vectorSync.states.size === 0, 'atomic cleanup completion')
 
     const chunks = await env.store.listChunks('atomic-doc')
     assert.ok(chunks.length > 0)
@@ -4220,7 +4220,7 @@ test('vector meta commit failure removes just-upserted vectors', async () => {
         () => warnings.some((message) => message.includes('failed to persist vector index state')),
         'meta commit failure warning'
       )
-      await waitFor(() => env.service.vectorSync.states.size === 0, 'meta failure cleanup')
+      await waitFor(() => env.service.index.vectorSync.states.size === 0, 'meta failure cleanup')
       assert.deepEqual(env.vector.ids('kb:kb1'), [])
       const stored = await env.store.getDocument('meta-fail')
       const meta = JSON.parse(stored.meta_json)
@@ -4449,7 +4449,7 @@ test('lowering vector thresholds triggers non-blocking background backfill and d
     const editedMeta = JSON.parse((await env.store.getDocument('settings-doc')).meta_json)
     assert.equal(editedMeta.vectorIndexed, false)
     assert.equal(Object.hasOwn(editedMeta, 'vectorPending'), false)
-    await waitFor(() => env.service.vectorSync.states.size === 0, 'disabled auto cleanup')
+    await waitFor(() => env.service.index.vectorSync.states.size === 0, 'disabled auto cleanup')
     assert.equal(embedCalls, beforeEditCalls)
     assert.deepEqual(env.vector.ids('kb:kb1'), [])
 
@@ -4579,7 +4579,7 @@ test('probe low-signal, gibberish and cross-KB probe warming/ready states', asyn
       assert.deepEqual(cold.warming_kb_ids, ['kb1', 'kb2'])
       assert.ok(cold.results.every((item) => item.state === 'warming' && item.matched === false))
       await waitFor(
-        () => coldFresh.indexCache.has('kb1') && coldFresh.indexCache.has('kb2'),
+        () => coldFresh.index.bm25.indexCache.has('kb1') && coldFresh.index.bm25.indexCache.has('kb2'),
         'cross-KB probe warmup'
       )
       const warm = await coldFresh.probeMulti(['kb1', 'kb2'], 'alpha beta')
@@ -5439,7 +5439,7 @@ test('ensureKbIndex yields every 250 chunks and scheduleIdleWarmup warms in back
       const searched = await fresh.search({ kbId: 'kb1', query: 'alpha beta', mode: 'keyword', k: 5 })
       assert.ok(searched.hits.length > 0)
       assert.ok(yields >= 1, `expected ensureKbIndex to yield, got ${yields}`)
-      assert.equal(fresh.indexCache.get('kb1').chunks.size, 300)
+      assert.equal(fresh.index.bm25.indexCache.get('kb1').chunks.size, 300)
     } finally {
       globalThis.setImmediate = originalSetImmediate
     }
@@ -5453,9 +5453,9 @@ test('ensureKbIndex yields every 250 chunks and scheduleIdleWarmup warms in back
       embeddingDim: 3
     })
     try {
-      assert.equal(idle.indexCache.has('kb1'), false)
+      assert.equal(idle.index.bm25.indexCache.has('kb1'), false)
       idle.scheduleIdleWarmup()
-      await waitFor(() => idle.indexCache.has('kb1'), 'idle warmup')
+      await waitFor(() => idle.index.bm25.indexCache.has('kb1'), 'idle warmup')
       const probed = await idle.probe('kb1', 'warmupneedle')
       assert.equal(probed.state, 'ready')
       assert.equal(probed.matched, true)
@@ -5591,7 +5591,7 @@ test('ingestFile duplicate update preserves manual vector-ready state for small 
       async () => JSON.parse((await env.store.getDocument('file-vec')).meta_json).vectorIndexed === true,
       'duplicate update vector sync'
     )
-    await waitFor(() => env.service.vectorSync.states.size === 0, 'duplicate update vector sync idle')
+    await waitFor(() => env.service.index.vectorSync.states.size === 0, 'duplicate update vector sync idle')
     const hybrid = await env.service.search({ kbId: 'kb1', query: 'vector duplicate content', k: 5 })
     assert.equal(hybrid.mode, 'hybrid')
     assert.equal(hybrid.degraded, false)
@@ -5693,7 +5693,7 @@ test('in-flight index load sees title and tag updates instead of caching stale m
       chunksRelease.resolve()
       const searched = await loading
       assert.ok(searched.hits.some((hit) => hit.docId === 'inflight-doc'))
-      const cache = fresh.indexCache.get('kb1')
+      const cache = fresh.index.bm25.indexCache.get('kb1')
       assert.ok(cache !== undefined)
       const cached = cache.docs.get('inflight-doc')
       assert.equal(cached.title, 'After Title')

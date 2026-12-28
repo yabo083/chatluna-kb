@@ -96,6 +96,7 @@ export function testEg2Connection(input: KbEg2TestRequest): Promise<KbEg2TestRes
   if (multimodalUrl !== '') body.multimodalUrl = multimodalUrl
   const apiKey = input.apiKey?.trim() ?? ''
   if (apiKey !== '') body.apiKey = apiKey
+  if (input.requireMultimodal !== undefined) body.requireMultimodal = input.requireMultimodal
   return request<KbEg2TestResultView>('/api/kb/eg2/test', { method: 'POST', body })
 }
 

@@ -21,7 +21,7 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { normalizeFolderPath } from '../src/folder-path.ts'
+import { normalizeFolderPath } from '../src/infra/folder-path.ts'
 
 const LEGACY_CHUNK_TYPES = ['parent_text', 'image_caption']
 const BATCH_SIZE = 400

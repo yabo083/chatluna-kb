@@ -4184,62 +4184,6 @@
 }
 
 /* ---- EG2 节点状态与配置 ------------------------------------------------ */
-.kb-eg2-status {
-  display: flex;
-  min-inline-size: 0;
-  flex-direction: column;
-  gap: 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--muted) 32%, var(--card));
-  padding: 0.7rem 0.8rem;
-}
-
-.kb-eg2-status-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.kb-eg2-status-title {
-  margin: 0;
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-
-.kb-eg2-node-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.6rem;
-}
-
-.kb-eg2-node {
-  display: flex;
-  min-inline-size: 0;
-  flex-direction: column;
-  gap: 0.35rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--card);
-  padding: 0.6rem 0.7rem;
-}
-
-.kb-eg2-node-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.35rem 0.5rem;
-}
-
-.kb-eg2-node-title {
-  margin: 0;
-  font-size: 0.8125rem;
-  font-weight: 600;
-}
-
 .kb-eg2-badge {
   display: inline-flex;
   align-items: center;
@@ -4267,57 +4211,19 @@
   color: var(--muted-foreground);
 }
 
-.kb-eg2-facts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin: 0;
-  gap: 0.3rem 0.75rem;
-}
-
-.kb-eg2-facts > div {
-  display: flex;
-  min-inline-size: 0;
-  flex-direction: column;
-  gap: 0.1rem;
-}
-
-.kb-eg2-facts dt {
-  color: var(--muted-foreground);
-  font-size: 0.7rem;
-}
-
-.kb-eg2-facts dd {
-  margin: 0;
-  font-size: 0.78rem;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
-.kb-eg2-cooldown {
-  margin: 0;
-  color: var(--status-warning);
-  font-size: 0.72rem;
-  line-height: 1.45;
-}
-
-.kb-eg2-pending {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem 0.5rem;
-}
-
 .kb-eg2-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+  max-inline-size: 100%;
   border-radius: 999px;
   background: color-mix(in oklab, var(--muted) 65%, transparent);
   padding: 0.12rem 0.5rem;
   color: var(--muted-foreground);
   font-size: 0.7rem;
   line-height: 1.4;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .kb-eg2-chip strong {
@@ -4698,21 +4604,12 @@
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 960px) {
-  .kb-eg2-node-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (max-width: 640px) {
   .kb-mm-card {
     flex-direction: column;
   }
   .kb-mm-card-media {
     align-self: flex-start;
-  }
-  .kb-eg2-facts {
-    grid-template-columns: 1fr;
   }
 }
 
@@ -4879,10 +4776,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
-}
-
-.kb-eg2-node-grid--single {
-  grid-template-columns: 1fr;
 }
 
 .kb-eg2-test {
@@ -5145,44 +5038,6 @@
   color: var(--status-warning);
 }
 
-.kb-kb-status-facts {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 0;
-  gap: 0.35rem 0.9rem;
-}
-
-.kb-kb-status-facts > div {
-  display: flex;
-  min-inline-size: 0;
-  flex-direction: column;
-  gap: 0.1rem;
-}
-
-.kb-kb-status-facts dt {
-  color: var(--muted-foreground);
-  font-size: 0.7rem;
-}
-
-.kb-kb-status-facts dd {
-  margin: 0;
-  font-size: 0.78rem;
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
-.kb-kb-status-facts code {
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-}
-
-.kb-kb-status-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
 @media (max-width: 640px) {
   .kb-choice-grid {
     grid-template-columns: 1fr;
@@ -5193,9 +5048,6 @@
   }
   .kb-settings-savebar-actions {
     justify-content: flex-end;
-  }
-  .kb-kb-status-facts {
-    grid-template-columns: 1fr;
   }
   .kb-engine-live {
     align-items: flex-start;
@@ -6459,6 +6311,117 @@
   overflow-wrap: anywhere;
 }
 
+.kb-diag-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+}
+
+.kb-diag-inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.kb-diag-runtime-meta {
+  margin: 0.25rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-diag-rerank-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  border: 1px solid color-mix(in oklab, var(--destructive) 30%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--destructive) 6%, var(--card));
+  padding: 0.45rem 0.65rem;
+  font-size: 0.75rem;
+}
+
+.kb-diag-rerank-facts {
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.kb-kb-status-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-inline-start: auto;
+}
+
+.kb-kb-status-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.2rem 0.75rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.kb-kb-status-model {
+  overflow-wrap: anywhere;
+}
+
+.kb-eg2-live-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--muted) 25%, var(--card));
+  padding: 0.55rem 0.75rem;
+}
+
+.kb-eg2-live-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.6rem;
+  min-inline-size: 0;
+}
+
+.kb-eg2-node-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  padding: 0.25rem 0.55rem;
+  font-size: 0.78rem;
+  line-height: 1.3;
+}
+
+.kb-eg2-node-pill-name {
+  font-weight: 600;
+}
+
+.kb-eg2-node-pill-state {
+  color: var(--muted-foreground);
+}
+
+.kb-eg2-node-pill-meta {
+  color: var(--muted-foreground);
+  font-size: 0.74rem;
+}
+
+.kb-eg2-node-pill-cooldown {
+  color: var(--status-warning);
+  font-size: 0.74rem;
+}
+
 @media (max-width: 640px) {
   .kb-sp-timing-row {
     grid-template-columns: 4.5rem minmax(0, 1fr) 4rem;
@@ -6468,6 +6431,9 @@
     align-items: stretch;
   }
   .kb-sp-score-badge {
+    margin-inline-start: 0;
+  }
+  .kb-kb-status-head-actions {
     margin-inline-start: 0;
   }
 }
