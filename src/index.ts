@@ -31,6 +31,7 @@ import {
   type KbUpsertSourceResult
 } from './types.ts'
 import { bindListen, bindVision } from './infra/multimodal.ts'
+import { resolveLogger } from './infra/logger.ts'
 import {
   KbService,
   detectVectorExact,
@@ -256,7 +257,8 @@ export async function apply(ctx: Context, config: KbV3Config) {
 
   const workerConcurrency = normalizePositiveInt(config.workerConcurrency, 2)
   const parserPool = createParserPool({ concurrency: workerConcurrency })
-  const rawVector: unknown = ctx.get('vector')
+  const logger = resolveLogger(ctx)
+  const rawVector: unknown = ctx.get('chatluna:vector')
   const effectiveEmbedModel = resolveEmbedModel(config.embeddingModel)
   const effectiveRerankModel = config.rerankModel.trim() === '' ? '@rerank' : config.rerankModel.trim()
   const service = new KbService({
@@ -270,7 +272,7 @@ export async function apply(ctx: Context, config: KbV3Config) {
     toolPrefix: config.toolPrefix,
     exact: config.exact,
     vectorExact: detectVectorExact(rawVector),
-    readVector: () => ctx.get('vector'),
+    readVector: () => ctx.get('chatluna:vector'),
     concurrency: workerConcurrency,
     vector: bindVector(ctx),
     embed: bindEmbed(ctx, effectiveEmbedModel),
@@ -292,41 +294,39 @@ export async function apply(ctx: Context, config: KbV3Config) {
       visionModel: config.visionModel,
       listenModel: config.listenModel
     },
-    logger: ctx.logger
+    logger
   })
 
   try {
     await service.refreshKbMeta()
   } catch (error) {
-    ctx.logger.warn('kb meta load failed: %s', error instanceof Error ? error.message : String(error))
+    logger.warn('kb meta load failed: %s', error instanceof Error ? error.message : String(error))
   }
   try {
     await service.refreshRules()
   } catch (error) {
-    ctx.logger.warn('kb rules load failed: %s', error instanceof Error ? error.message : String(error))
+    logger.warn('kb rules load failed: %s', error instanceof Error ? error.message : String(error))
   }
   try {
     await service.refreshSettings()
   } catch (error) {
-    ctx.logger.warn('kb settings load failed: %s', error instanceof Error ? error.message : String(error))
+    logger.warn('kb settings load failed: %s', error instanceof Error ? error.message : String(error))
   }
   try {
     await service.recoverStuckProcessing()
   } catch (error) {
-    ctx.logger.warn('kb startup recovery failed: %s', error instanceof Error ? error.message : String(error))
+    logger.warn('kb startup recovery failed: %s', error instanceof Error ? error.message : String(error))
   }
   service.recoverPendingTranscriptions().catch((error: unknown) => {
-    ctx.logger.warn('kb pending transcription recovery failed: %s', error instanceof Error ? error.message : String(error))
+    logger.warn('kb pending transcription recovery failed: %s', error instanceof Error ? error.message : String(error))
   })
-  // Defer warmup until Cordis 'ready' so sibling plugins (@chatluna/vector &
-  // @chatluna/vector-luna) finish registering before choosing native fulltext vs memory BM25.
-  if (typeof ctx.on === 'function') {
-    ctx.on('ready', () => {
-      service.scheduleIdleWarmup()
-    })
-  } else {
+  // Warm up idle caches now, and again when the ChatLuna vector service attaches
+  // (scheduleIdleWarmup is idempotent) so native fulltext vs memory BM25 is chosen
+  // with the vector backend present.
+  service.scheduleIdleWarmup()
+  ctx.inject(['chatluna:vector'], () => {
     service.scheduleIdleWarmup()
-  }
+  })
 
   ctx.effect(() => async () => {
     await service.dispose()
@@ -352,8 +352,8 @@ export async function apply(ctx: Context, config: KbV3Config) {
     registerKbTools(scope, { service, config: toolsConfig })
   })
 
-  ctx.inject(['chatluna_webui'], (webuiCtx) => {
-    webuiCtx.chatluna_webui.addEntry({
+  ctx.inject(['chatluna:webui'], (webuiCtx) => {
+    webuiCtx.chatluna.webui.addEntry({
       baseUrl: import.meta.url,
       source: '../client/index.ts',
       bundle: '../dist/client.js'
@@ -367,7 +367,7 @@ export async function apply(ctx: Context, config: KbV3Config) {
     rules: config.rules,
     getRules: () => service.getRules()
   }
-  ctx.inject(['server', 'permissions', 'chatluna_server'], (scope) => {
+  ctx.inject(['std:server', 'permissions', 'chatluna:server'], (scope) => {
     registerKbRoutes({ ctx: scope, service, config: routesConfig })
   })
 }

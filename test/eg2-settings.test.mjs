@@ -1762,10 +1762,10 @@ function makeHostContext(options = {}) {
         }
       }
   const services = {
-    chatluna_config: config,
-    routing,
-    chatluna_webui: webui,
-    ...(credentials === undefined ? {} : { chatluna_credentials: credentials })
+    'chatluna:config': config,
+    'chatluna:routing': routing,
+    'chatluna:webui': webui,
+    ...(credentials === undefined ? {} : { 'chatluna:credentials': credentials })
   }
   const ctx = {
     get(name) {

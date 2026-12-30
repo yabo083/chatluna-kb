@@ -19,7 +19,6 @@ const PLATFORM_MODULES = new Set([
   '@chatluna/ui-storage',
   'react',
   'react/jsx-runtime',
-  'react/jsx-dev-runtime',
   'react-dom',
   'react-dom/client',
   'react-router'

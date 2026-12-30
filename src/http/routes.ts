@@ -1,5 +1,5 @@
 import type { Context } from 'cordis'
-import type { Response } from '@cordisjs/plugin-server'
+import type { Response } from '@cordisjs/server'
 import { ApiError, handler, ok, pathParam, type RouteRequest } from '@chatluna/server'
 import { requireActionLevel } from '@chatluna/ui-server'
 import { MAX_CROSS_KB_SEARCH, type KbService } from '../service.ts'
@@ -105,7 +105,7 @@ function routeHandler(
 ): (req: RouteRequest, res: Response) => Promise<void> {
   return handler(async (req, res) => {
     try {
-      const identity = await authenticateWebuiRequest(req, getContextService(ctx, 'chatluna_server'))
+      const identity = await authenticateWebuiRequest(req, getContextService(ctx, 'chatluna:server'))
       await fn(req, res, identity)
     } catch (error) {
       if (error instanceof UnauthorizedError) throw new ApiError('UNAUTHORIZED', error.message)
@@ -445,7 +445,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     return doc.kb_id
   }
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/overview',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -454,14 +454,14 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/engine',
     routeHandler(ctx, async (_req, res) => {
       ok(res, service.getEngineView())
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/metrics',
     routeHandler(ctx, async (_req, res, identity) => {
       await requireAdmin(identity)
@@ -469,7 +469,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/settings',
     routeHandler(ctx, async (_req, res, identity) => {
       await requireAdmin(identity)
@@ -477,7 +477,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/eg2/status',
     routeHandler(ctx, async (_req, res, identity) => {
       await requireAdmin(identity)
@@ -485,7 +485,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/eg2/probe',
     routeHandler(ctx, async (_req, res, identity) => {
       await requireAdmin(identity)
@@ -493,7 +493,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/eg2/test',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -502,7 +502,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/eg2/sync-framework-embed',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -511,7 +511,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.patch(
+  ctx.std.server.patch(
     '/api/kb/settings',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -520,7 +520,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -545,7 +545,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.patch(
+  ctx.std.server.patch(
     '/api/kb/:kbId',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -570,7 +570,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/rules',
     routeHandler(ctx, async (_req, res, identity) => {
       await requireAdmin(identity)
@@ -582,7 +582,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/rule-options',
     routeHandler(ctx, async (_req, res, identity) => {
       await requireAdmin(identity)
@@ -598,7 +598,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.put(
+  ctx.std.server.put(
     '/api/kb/rules',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -611,7 +611,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.delete(
+  ctx.std.server.delete(
     '/api/kb/:kbId',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -623,7 +623,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/documents',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -645,7 +645,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/folders',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -655,7 +655,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.patch(
+  ctx.std.server.patch(
     '/api/kb/document/:docId/meta',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -691,7 +691,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/document/:docId/raw',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -706,7 +706,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/document/:docId',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -719,7 +719,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.patch(
+  ctx.std.server.patch(
     '/api/kb/document/:docId',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -739,7 +739,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/search/multimodal',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -813,7 +813,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/search',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -862,7 +862,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/probe',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -895,7 +895,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
   )
 
   // ACL-enforced asset route: unauthorized and missing both return 404 (never 403).
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/:kbId/assets/:assetId',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -937,7 +937,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
   )
 
   // ACL-enforced original document stream: unauthorized and missing both return 404.
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/:kbId/documents/:docId/file',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -987,7 +987,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
   )
 
   // Obsidian markdown export: ACL-readable, text body or JSON manifest.
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/:kbId/documents/:docId/export',
     routeHandler(ctx, async (req, res, identity) => {
       const scope = await currentScope(identity)
@@ -1027,7 +1027,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/ingest/text',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1066,7 +1066,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/ingest/url',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1094,7 +1094,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
   )
 
   // Raw file upload: bytes are streamed into a bounded buffer (never base64-inflated).
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/ingest/file',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1132,7 +1132,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
   )
 
   // Raw zip batch upload: bounded bytes, preserve archive folder paths as folder_path.
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/ingest/zip',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1164,7 +1164,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/transcribe',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1188,7 +1188,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/document/:docId/reparse',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1202,7 +1202,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
   )
 
   // Manual @vision reparse: admin + manageable doc; unknown/out-of-scope both 404.
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/document/:docId/vision-reparse',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1217,7 +1217,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.delete(
+  ctx.std.server.delete(
     '/api/kb/document/:docId',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1230,7 +1230,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/rebuild',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1243,7 +1243,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/rebuild-vectors',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1256,7 +1256,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/jobs',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1275,7 +1275,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.get(
+  ctx.std.server.get(
     '/api/kb/jobs/:jobId',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)
@@ -1287,7 +1287,7 @@ export function registerKbRoutes(deps: KbRoutesDeps): void {
     })
   )
 
-  ctx.server.post(
+  ctx.std.server.post(
     '/api/kb/jobs/:jobId/cancel',
     routeHandler(ctx, async (req, res, identity) => {
       await requireAdmin(identity)

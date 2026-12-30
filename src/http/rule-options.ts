@@ -219,7 +219,7 @@ async function collectBotPeers(bots: readonly unknown[], method: string): Promis
 }
 
 async function collectPeerSearch(ctx: unknown, kind: string): Promise<unknown[]> {
-  const routing = getContextService(ctx, 'routing')
+  const routing = getContextService(ctx, 'chatluna:routing')
   const peers = readField(routing, 'peers')
   const search = readField(peers, 'search')
   if (typeof search !== 'function') return []

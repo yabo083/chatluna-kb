@@ -7133,28 +7133,20 @@ test('multimodal review: host bindings honor abort signals and reject error fini
     prompt: 'describe'
   }
   const errorFinishCtx = {
-    get(name) {
-      return name === 'chatluna'
-        ? {
-            chat: () => ({
-              text: 'partial output',
-              finish: { kind: 'error' }
-            })
-          }
-        : undefined
+    chatluna: {
+      chat: () => ({
+        text: 'partial output',
+        finish: { kind: 'error' }
+      })
     }
   }
   await assert.rejects(bindVision(errorFinishCtx)(req), /failed: error/)
   const stringAbortCtx = {
-    get(name) {
-      return name === 'chatluna'
-        ? {
-            chat: () => ({
-              text: 'partial output',
-              finish: 'aborted'
-            })
-          }
-        : undefined
+    chatluna: {
+      chat: () => ({
+        text: 'partial output',
+        finish: 'aborted'
+      })
     }
   }
   await assert.rejects(bindVision(stringAbortCtx)(req), /failed: aborted/)
@@ -7172,15 +7164,11 @@ test('multimodal review: host bindings honor abort signals and reject error fini
     }
   }
   const abortVisionCtx = {
-    get(name) {
-      return name === 'chatluna'
-        ? {
-            chat: (options) => {
-              capturedOptions = options
-              return abortableRun
-            }
-          }
-        : undefined
+    chatluna: {
+      chat: (options) => {
+        capturedOptions = options
+        return abortableRun
+      }
     }
   }
   const controller = new AbortController()
@@ -7199,7 +7187,6 @@ test('multimodal review: host bindings honor abort signals and reject error fini
   let fallbackInput
   const fallbackCtx = {
     get(name) {
-      if (name === 'chatluna') return {}
       if (name !== 'ai') return undefined
       return {
         chat: () => ({
@@ -7253,7 +7240,6 @@ test('multimodal review: host bindings honor abort signals and reject error fini
   let preAbortedCalls = 0
   const preAbortedCtx = {
     get(name) {
-      if (name === 'chatluna') return {}
       if (name !== 'ai') return undefined
       return {
         chat: () => ({
@@ -7277,7 +7263,6 @@ test('multimodal review: host bindings honor abort signals and reject error fini
 
   const fallbackSuccessCtx = {
     get(name) {
-      if (name === 'chatluna') return {}
       if (name !== 'ai') return undefined
       return {
         chat: () => ({
@@ -7325,22 +7310,16 @@ test('multimodal review: host bindings honor abort signals and reject error fini
     }
   }
   const chatStreamCtx = {
-    get(name) {
-      return name === 'chatluna' ? { chat: () => chatStreamRun } : undefined
-    }
+    chatluna: { chat: () => chatStreamRun }
   }
   await assert.rejects(bindVision(chatStreamCtx)(req), /failed: aborted/u)
 
   const listenFinishCtx = {
-    get(name) {
-      return name === 'chatluna'
-        ? {
-            listen: async () => ({
-              text: 'partial listen text',
-              finish: { kind: 'error' }
-            })
-          }
-        : undefined
+    chatluna: {
+      listen: async () => ({
+        text: 'partial listen text',
+        finish: { kind: 'error' }
+      })
     }
   }
   await assert.rejects(
@@ -7353,17 +7332,13 @@ test('multimodal review: host bindings honor abort signals and reject error fini
     /failed: error/u
   )
   const listenStreamCtx = {
-    get(name) {
-      return name === 'chatluna'
-        ? {
-            listen: async () => ({
-              async *[Symbol.asyncIterator]() {
-                yield { type: 'text', text: 'partial listen stream' }
-                yield { type: 'finish', reason: 'aborted' }
-              }
-            })
-          }
-        : undefined
+    chatluna: {
+      listen: async () => ({
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'text', text: 'partial listen stream' }
+          yield { type: 'finish', reason: 'aborted' }
+        }
+      })
     }
   }
   await assert.rejects(
@@ -7379,7 +7354,6 @@ test('multimodal review: host bindings honor abort signals and reject error fini
   let pendingBindCalls = 0
   const pendingBindCtx = {
     get(name) {
-      if (name === 'chatluna') return {}
       if (name !== 'ai') return undefined
       return {
         chat: () => ({
@@ -7404,15 +7378,11 @@ test('multimodal review: host bindings honor abort signals and reject error fini
   const listenGate = deferred()
   let listenOptions
   const listenCtx = {
-    get(name) {
-      return name === 'chatluna'
-        ? {
-            listen: (_buffer, options) => {
-              listenOptions = options
-              return listenGate.promise
-            }
-          }
-        : undefined
+    chatluna: {
+      listen: (_buffer, options) => {
+        listenOptions = options
+        return listenGate.promise
+      }
     }
   }
   const listenController = new AbortController()

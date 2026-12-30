@@ -4,6 +4,18 @@ All notable changes to `chatluna-plugin-kb` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-30 - Cordis 4 (`4.0.0-rc.16`) & ChatLuna `2.0.0-alpha.3` Compatibility
+
+### Changed
+- **Cordis 4 `std:*` & `chatluna:*` Service Migration**: Migrated all host service injections, lookups, and type declarations from legacy Cordis 3 / `2.0.0-alpha.0` names to Cordis `4.0.0-rc.16` and ChatLuna `2.0.0-alpha.3` canonical names (`@cordisjs/server` / `std:server` / `ctx.std.server`, `@cordisjs/database`, `std:logger`, `chatluna:webui`, `chatluna:server`, `chatluna:vector`, `chatluna:storage`, `chatluna:config`, `chatluna:routing`, `chatluna:credentials`, `chatluna:model_selection`), and updated `package.json` `peerDependencies` and `cordis` service metadata accordingly.
+- **Resilient `std:logger` Resolution (`src/infra/logger.ts`)**: Replaced removed `ctx.logger` access with typed `resolveLogger(ctx)` backed by `std:logger` and a frozen no-op fallback.
+- **Startup Warmup without Deprecated `ready` Event**: Removed `ctx.on('ready')` listener and `Events.ready` augmentation; idle warmup now triggers on activation and idempotently re-runs when `chatluna:vector` attaches.
+- **AI-First Multimodal & Embedding Binding**: `bindEmbed`, `bindRerank`, `bindListen`, and `bindVision` now prioritize typed `ctx.ai.*` with safe `ctx.chatluna.*` verb fallback, matching `2.0.0-alpha.3` where `chatluna:core` no longer exposes legacy AI methods.
+
+### Fixed
+- **Client Bundle & CSS Hygiene**: Removed unmapped `react/jsx-dev-runtime` from Vite client externalization (`PLATFORM_MODULES`) and added fallback spacing (`var(--card-spacing, 1rem)`) in `client/styles/workbench.css`.
+- **Fail-Closed Async WebUI Auth**: Ensured `authenticateWebuiRequest` handles both async `Promise<void>` throwing `chatluna:server.authenticate(req)` and boolean `false` returns fail-closed.
+
 ## [3.1.0] - 2026-12-28 - Typed Cordis Bindings, Full `@chatluna/ui-kit` Migration & CSS Modularization
 
 > Live production benchmark report: see [PERFORMANCE.md](PERFORMANCE.md).

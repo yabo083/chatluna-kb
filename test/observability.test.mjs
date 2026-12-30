@@ -276,10 +276,10 @@ function makeHarness({ service, level = 4, validToken = 'good-token' } = {}) {
     }
   }
   const ctx = {
-    server,
+    std: { server },
     permissions,
     get(name) {
-      if (name === 'chatluna_server') return authServer
+      if (name === 'chatluna:server') return authServer
       if (name === 'permissions') return permissions
       return undefined
     }

@@ -242,7 +242,7 @@ function makeSearchHarness({ docs = {}, blobs = {}, storage, ctxValues = {}, cal
     }
   }
   const ctx = makeCtx({
-    ...(storage === undefined ? {} : { chatluna_storage: storage }),
+    ...(storage === undefined ? {} : { 'chatluna:storage': storage }),
     ...ctxValues
   })
   const tools = buildKbTools({ ctx, service, config })
@@ -393,7 +393,7 @@ test('kb_write storage:// ingestion forwards raw bytes for image, audio, file an
     expired: new Error('storage secret')
   })
   const { service, calls } = makeCaptureService()
-  const ctx = makeCtx({ chatluna_storage: storage })
+  const ctx = makeCtx({ 'chatluna:storage': storage })
   const tools = buildKbTools({ ctx, service, config: makeConfig() })
   const write = tools.find((tool) => tool.name === 'kb_write')
   assert.ok(write !== undefined)
@@ -833,7 +833,7 @@ test('attach_media adds up to 3 unique image ChatFileBlocks only for image-capab
           return id === 'agent-1' ? { id, options: { config: { provider: 'optP', model: 'optM' } } } : undefined
         }
       },
-      model_selection: {
+      'chatluna:model_selection': {
         get() {
           return { provider: 'selP', model: 'selM' }
         }
@@ -1152,7 +1152,7 @@ function makeViewHarness({ storage, ctxValues = {}, call = CALL, blobs = {}, doc
     }
   }
   const ctx = makeCtx({
-    ...(storage === undefined ? {} : { chatluna_storage: storage }),
+    ...(storage === undefined ? {} : { 'chatluna:storage': storage }),
     ...ctxValues
   })
   const tools = buildKbTools({ ctx, service, config })
@@ -1612,7 +1612,7 @@ test('kb_write update_doc and append_doc attach images, resolve placeholders and
       picture: { data: toolPngBytes(180, 120), name: 'picture.png', type: 'image/png' },
       extra: { data: toolPngBytes(64, 48), name: 'extra.png', type: 'image/png' }
     })
-    const ctx = makeCtx({ chatluna_storage: storage })
+    const ctx = makeCtx({ 'chatluna:storage': storage })
     const tools = buildKbTools({ ctx, service, config: makeConfig() })
     const write = tools.find((tool) => tool.name === 'kb_write')
     assert.ok(write !== undefined)

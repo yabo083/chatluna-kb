@@ -50,6 +50,7 @@ import type {
   KbVectorStore
 } from '../types.ts'
 import { isRecord, readField } from '../infra/unknown.ts'
+import { resolveLogger } from '../infra/logger.ts'
 
 const EMBED_TIMEOUT_MS = 30_000
 const VECTOR_OP_TIMEOUT_MS = 15_000
@@ -153,29 +154,24 @@ export function bindEmbed(ctx: Context, model: string): EmbedFunction {
   const host: HostContextLike = ctx
   return async (texts, overrideModel) => {
     const target = overrideModel !== undefined && overrideModel.trim() !== '' ? overrideModel.trim() : resolved
-    const chatluna = getHostChatLuna(host)
     const ai = getHostAi(host)
+    const chatluna = getHostChatLuna(host)
     const execute = async (): Promise<unknown> => {
+      const createEmbed = ai?.embed
+      if (ai !== undefined && typeof createEmbed === 'function') {
+        const operation = createEmbed.call(ai, target)
+        const bound = await bindHostAiOperation<HostAiEmbedParams, Promise<HostEmbedResult>>(operation, {
+          timeout: { total: EMBED_TIMEOUT_MS }
+        })
+        if (bound !== undefined) return bound.call({ values: texts })
+      }
       const chatlunaEmbed = chatluna?.embed
       if (chatluna !== undefined && typeof chatlunaEmbed === 'function') {
         return chatlunaEmbed.call(chatluna, texts, { model: target })
       }
-      const createEmbed = ai?.embed
-      if (ai === undefined || typeof createEmbed !== 'function') {
-        throw new Error(
-          chatluna === undefined ? 'chatluna embed service unavailable' : 'chatluna embed verb unavailable'
-        )
-      }
-      const operation = createEmbed.call(ai, target)
-      const bound = await bindHostAiOperation<HostAiEmbedParams, Promise<HostEmbedResult>>(operation, {
-        timeout: { total: EMBED_TIMEOUT_MS }
-      })
-      if (bound === undefined) {
-        throw new Error(
-          chatluna === undefined ? 'chatluna embed service unavailable' : 'chatluna embed verb unavailable'
-        )
-      }
-      return bound.call({ values: texts })
+      throw new Error(
+        chatluna === undefined ? 'chatluna embed service unavailable' : 'chatluna embed verb unavailable'
+      )
     }
     const result: unknown = await withTimeout(execute(), EMBED_TIMEOUT_MS, 'chatluna embed')
     const embeddings: unknown = readField(result, 'embeddings')
@@ -203,31 +199,32 @@ function noModelError(message: string): Error {
 export function bindRerank(ctx: Context): CallRerank {
   const host: HostContextLike = ctx
   return async (query, docs, options) => {
+    const ai = getHostAi(host)
     const chatluna = getHostChatLuna(host)
+    const createRerank = ai?.rerank
+    if (ai !== undefined && typeof createRerank === 'function') {
+      const requested = options.model.trim()
+      const model = requested === '' ? '@rerank' : requested
+      const operation = createRerank.call(ai, model)
+      const bound = await bindHostAiOperation<HostAiRerankParams, Promise<HostRerankResult>>(operation, {
+        signal: options.signal
+      })
+      if (bound !== undefined) {
+        return await bound.call({
+          query,
+          documents: docs,
+          topN: options.topN
+        })
+      }
+    }
     const rerank = chatluna?.rerank
     if (chatluna !== undefined && typeof rerank === 'function') {
       const result: unknown = await rerank.call(chatluna, query, docs, options)
       return result
     }
-    const ai = getHostAi(host)
-    const createRerank = ai?.rerank
-    if (ai === undefined || typeof createRerank !== 'function') {
-      throw noModelError(
-        chatluna === undefined ? 'chatluna rerank service unavailable' : 'chatluna rerank verb unavailable'
-      )
-    }
-    const requested = options.model.trim()
-    const model = requested === '' ? '@rerank' : requested
-    const operation = createRerank.call(ai, model)
-    const bound = await bindHostAiOperation<HostAiRerankParams, Promise<HostRerankResult>>(operation, {
-      signal: options.signal
-    })
-    if (bound === undefined) throw noModelError('chatluna rerank verb unavailable')
-    return await bound.call({
-      query,
-      documents: docs,
-      topN: options.topN
-    })
+    throw noModelError(
+      chatluna === undefined ? 'chatluna rerank service unavailable' : 'chatluna rerank verb unavailable'
+    )
   }
 }
 
@@ -318,7 +315,7 @@ function parseFulltextHits(raw: unknown): KbFulltextHit[] {
 export function bindVector(ctx: Context): KbVectorStore {
   const host: HostContextLike = ctx
   const getService = (): HostVectorService | undefined =>
-    resolveHostService(host, 'vector', isHostVectorService)
+    resolveHostService(host, 'chatluna:vector', isHostVectorService)
   const getBackend = (): HostVectorBackend | undefined => {
     const service = getService()
     if (service === undefined) return undefined
@@ -484,8 +481,8 @@ const CREDENTIAL_KEY_SCHEMA = Schema.object({ apiKey: Schema.string().role('secr
 
 /**
  * Host bridge for the framework @embed role: reads the resolved global role and,
- * on explicit request, registers the EG2 OpenAI-compatible provider through
- * `chatluna_config` and patches `chat.model.embed` through `routing`.
+ * on explicit request, registers the EG2 OpenAI-compatible provider through the
+ * host config service and patches `chat.model.embed` through the routing service.
  */
 export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedController {
   const host: HostContextLike = ctx
@@ -561,10 +558,10 @@ export function createFrameworkEmbedController(ctx: Context): KbFrameworkEmbedCo
     const config = configService()
     const routing = routingService()
     if (config === undefined) {
-      throw new Error('宿主 chatluna_config 服务不可用')
+      throw new Error('宿主配置服务不可用')
     }
     if (routing === undefined) {
-      throw new Error('宿主 routing 服务不可用')
+      throw new Error('宿主路由服务不可用')
     }
     const previousEmbedModel = readEmbedModel()
     const keyResult = resolveRouteApiKey(input)
@@ -787,7 +784,7 @@ export function registerCalendarLayer(ctx: Context, config: { readonly knowledge
       })
     }
   } catch (error) {
-    ctx.logger.warn('kb calendar layer registration failed: %s', error instanceof Error ? error.message : String(error))
+    resolveLogger(ctx).warn('kb calendar layer registration failed: %s', error instanceof Error ? error.message : String(error))
   }
 }
 

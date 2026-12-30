@@ -61,7 +61,7 @@ export function getContextService(ctx: unknown, name: string): unknown {
 }
 
 /**
- * Verify the bearer credential through the host `chatluna_server` service and
+ * Verify the bearer credential through the host `chatluna:server` service and
  * derive the same stable WebUI user id used by `@chatluna/ui-server`.
  */
 export async function authenticateWebuiRequest(req: unknown, authServer: unknown): Promise<WebuiIdentity> {

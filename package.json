@@ -1,6 +1,6 @@
 {
   "name": "chatluna-plugin-kb",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "ChatLuna v2 原生私人知识库插件（v3）：多格式 Worker 解析、混合 BM25 + 向量召回、EG2 多模态检索与完整 WebUI 工作台",
   "type": "module",
   "license": "AGPL-3.0-only",
@@ -48,19 +48,19 @@
     "yaml": "^2.9.1"
   },
   "peerDependencies": {
-    "@chatluna/schema": "2.0.0-alpha.0",
-    "@chatluna/search-text": "2.0.0-alpha.0",
-    "@chatluna/server": "2.0.0-alpha.0",
-    "@chatluna/tool": "2.0.0-alpha.0",
-    "@chatluna/ui-client": "2.0.0-alpha.0",
-    "@chatluna/ui-kit": "2.0.0-alpha.0",
-    "@chatluna/ui-server": "2.0.0-alpha.0",
-    "@chatluna/ui-storage": "2.0.0-alpha.0",
-    "@chatluna/vector": "2.0.0-alpha.0",
-    "@cordisjs/plugin-database": "4.2.0",
-    "@cordisjs/plugin-server": "^1.7.0",
-    "chatluna": "^2.0.0-alpha.0",
-    "cordis": "4.0.0-rc.12",
+    "@chatluna/schema": "2.0.0-alpha.3",
+    "@chatluna/search-text": "2.0.0-alpha.3",
+    "@chatluna/server": "2.0.0-alpha.3",
+    "@chatluna/tool": "2.0.0-alpha.3",
+    "@chatluna/ui-client": "2.0.0-alpha.3",
+    "@chatluna/ui-kit": "2.0.0-alpha.3",
+    "@chatluna/ui-server": "2.0.0-alpha.3",
+    "@chatluna/ui-storage": "2.0.0-alpha.3",
+    "@chatluna/vector": "2.0.0-alpha.3",
+    "@cordisjs/database": "4.2.0",
+    "@cordisjs/server": "2.0.0-rc.2",
+    "chatluna": "^2.0.0-alpha.3",
+    "cordis": "4.0.0-rc.16",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
@@ -98,11 +98,23 @@
     },
     "service": {
       "required": [
-        "database",
-        "vector",
-        "chatluna"
+        "model",
+        "database"
       ],
       "optional": [
+        "chatluna:vector",
+        "chatluna:webui",
+        "chatluna:server",
+        "std:server",
+        "permissions",
+        "tools",
+        "ai",
+        "chatluna:storage",
+        "chatluna:config",
+        "chatluna:routing",
+        "chatluna:credentials",
+        "chatluna:model_selection",
+        "agents",
         "calendar"
       ],
       "implements": [
@@ -110,6 +122,17 @@
       ]
     },
     "changelog": {
+      "3.2.0": {
+        "date": "2026-12-30",
+        "summary": {
+          "zh": "全面适配 Cordis 4 (rc.16) 与 ChatLuna v2 2.0.0-alpha.3 服务命名空间重构",
+          "en": "Full Cordis 4 (rc.16) & ChatLuna v2 2.0.0-alpha.3 service namespace compatibility"
+        },
+        "body": {
+          "zh": "- **Cordis 4 与 `2.0.0-alpha.3` 服务迁移**：将全部宿主服务注入、查询与类型声明迁至 `std:*` / `chatluna:*` 规范命名（`@cordisjs/server` / `std:server`、`@cordisjs/database`、`std:logger`、`chatluna:webui/server/vector/storage/config/routing/credentials/model_selection`），并同步更新 `peerDependencies` 与 `cordis` 元数据。\n- **日志与启动暖加载加固**：新增 `src/infra/logger.ts`（`resolveLogger(ctx)` 走 `std:logger` 并安全兜底），移除已废弃的 `ctx.logger` 与 `ctx.on('ready')`，改由启动激活与 `chatluna:vector` 注入幂等触发暖加载。\n- **AI 优先绑定与鉴权/前端加固**：向量、重排、听觉与视觉绑定优先走强类型 `ctx.ai.*` 并回退 `ctx.chatluna.*` 动词；WebUI 鉴权兼容异步 `Promise<void>` 抛出与布尔返回（fail-closed）；移除 Vite 未映射的 `react/jsx-dev-runtime` 外部化项并补齐 `--card-spacing` 回退值（549/549 单测通过）。",
+          "en": "- **Cordis 4 & `2.0.0-alpha.3` Service Migration**: Migrated all host service injections, lookups, and type declarations to canonical `std:*` / `chatluna:*` keys (`@cordisjs/server` / `std:server`, `@cordisjs/database`, `std:logger`, `chatluna:webui/server/vector/storage/config/routing/credentials/model_selection`) and updated `peerDependencies` and `cordis` metadata.\n- **Logger & Startup Warmup Hardening**: Added `src/infra/logger.ts` (`resolveLogger(ctx)` backed by `std:logger` with frozen no-op fallback) and replaced removed `ctx.on('ready')` with activation warmup plus idempotent `chatluna:vector` inject trigger.\n- **AI-First Binding, Auth & Client Hygiene**: Prioritized typed `ctx.ai.*` with `ctx.chatluna.*` verb fallback; kept fail-closed async WebUI authentication; dropped unmapped `react/jsx-dev-runtime` from client externalization and added `--card-spacing` CSS fallback (549/549 tests passing)."
+        }
+      },
       "3.1.0": {
         "date": "2026-12-28",
         "summary": {
@@ -176,6 +199,38 @@
           "en": "- Removed Go sidecar / WeKnora Lite / Docker dependencies in favor of native `ctx.database` + `ctx.vector`.\n- Added multi-format worker parsing (Office, Rust/WASM PDF, code, image, audio), hybrid retrieval, ACL routing, and EG2 multimodal support."
         }
       }
+    }
+  },
+  "cordis": {
+    "category": "tool",
+    "description": {
+      "zh": "纯 ChatLuna v2 私人知识库：零外部依赖、多格式解析、混合 BM25 + 向量召回、EG2 多模态与内置 WebUI 工作台",
+      "en": "Pure ChatLuna v2 private knowledge base with zero external backend, multi-format parsing, hybrid BM25 + vector retrieval, EG2 multimodal search, and built-in WebUI"
+    },
+    "service": {
+      "required": [
+        "model",
+        "database"
+      ],
+      "optional": [
+        "chatluna:vector",
+        "chatluna:webui",
+        "chatluna:server",
+        "std:server",
+        "permissions",
+        "tools",
+        "ai",
+        "chatluna:storage",
+        "chatluna:config",
+        "chatluna:routing",
+        "chatluna:credentials",
+        "chatluna:model_selection",
+        "agents",
+        "calendar"
+      ],
+      "implements": [
+        "kb_service"
+      ]
     }
   }
 }

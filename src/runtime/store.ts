@@ -13,7 +13,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Query, Tables } from '@cordisjs/plugin-database'
+import type { Query, Tables } from '@cordisjs/database'
 import {
   BLOB_DIR_NAME,
   KB_CHUNKS_TABLE,

@@ -475,7 +475,7 @@
 .kb-sp-card { min-inline-size: 0; }
 .kb-sp-card-head[data-slot='card-header'] { grid-template-columns: 1fr auto; align-items: center; gap: 0.4rem 0.6rem; }
 .kb-sp-card-title[data-slot='card-title'] { margin: 0; font-size: 0.85rem; font-weight: 600; }
-.kb-sp-collapsible { display: flex; min-inline-size: 0; flex-direction: column; gap: var(--card-spacing); }
+.kb-sp-collapsible { display: flex; min-inline-size: 0; flex-direction: column; gap: var(--card-spacing, 1rem); }
 .kb-sp-chevron { flex-shrink: 0; color: var(--muted-foreground); transition: transform 120ms ease; }
 .kb-sp-collapse-trigger[data-panel-open] .kb-sp-chevron { transform: rotate(180deg); }
 .kb-sp-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }

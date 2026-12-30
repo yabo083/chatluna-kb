@@ -103,7 +103,7 @@ test('collectRuleOptions gathers bot platforms, guilds, users and routing peers'
   const ctx = {
     get(name) {
       if (name === 'satori') return satori
-      if (name === 'routing') return routing
+      if (name === 'chatluna:routing') return routing
       return undefined
     }
   }

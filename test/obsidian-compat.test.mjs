@@ -286,10 +286,10 @@ function makeRouteHarness(service, { level = 5, rules = [] } = {}) {
     }
   }
   const ctx = {
-    server,
+    std: { server },
     permissions,
     get(name) {
-      if (name === 'chatluna_server') return authServer
+      if (name === 'chatluna:server') return authServer
       if (name === 'permissions') return permissions
       return undefined
     }

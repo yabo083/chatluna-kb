@@ -39,6 +39,7 @@ const { getHostAi, getHostChatLuna, getHostStorage, resolveHostService } = await
 
 function makeCtx(values = {}) {
   return {
+    ...values,
     get(name) {
       return values[name]
     }
@@ -60,33 +61,53 @@ test('host service resolvers tolerate ctx.get throws, non-object values and miss
   const ai = { caps() { return {} } }
   assert.equal(getHostAi(makeCtx({ ai })), ai)
   const storage = { createTempFile() {} }
-  assert.equal(getHostStorage(makeCtx({ chatluna_storage: storage })), storage)
+  assert.equal(getHostStorage(makeCtx({ 'chatluna:storage': storage })), storage)
+  assert.equal(getHostChatLuna(makeCtx({ chatluna: {} })), undefined)
+  assert.equal(getHostChatLuna(makeCtx({ 'chatluna:embed': () => {} }))?.embed !== undefined, true)
 })
 
-test('bindEmbed prefers ctx.chatluna.embed and falls back to typed ctx.ai.embed', async () => {
-  const primaryCalls = []
-  const primaryCtx = makeCtx({
-    chatluna: {
-      async embed(values, options) {
-        primaryCalls.push({ values, options })
-        return { embeddings: [[1, 2]] }
-      }
+test('getHostChatLuna resolves Cordis namespace verbs and calling-throws accessors', () => {
+  const namespace = {
+    mark: 0,
+    chat(options) {
+      this.mark += 1
+      return { options, mark: this.mark }
     }
-  })
-  const primary = bindEmbed(primaryCtx, 'default-model')
-  assert.deepEqual(await primary(['a'], ' override-model '), [[1, 2]])
-  assert.deepEqual(primaryCalls, [{ values: ['a'], options: { model: 'override-model' } }])
+  }
+  const ctx = {
+    get() {
+      throw new Error('namespace accessor unsupported')
+    },
+    chatluna: namespace
+  }
+  const chatluna = getHostChatLuna(ctx)
+  assert.ok(chatluna !== undefined)
+  assert.deepEqual(chatluna.chat?.({ model: '@vision' }), { options: { model: '@vision' }, mark: 1 })
+  assert.equal(namespace.mark, 1)
+  assert.equal(chatluna.embed, undefined)
 
-  const fallbackLog = []
+  const throwingCtx = {
+    get() {
+      throw new Error('boom')
+    },
+    get chatluna() {
+      throw new Error('missing namespace')
+    }
+  }
+  assert.equal(getHostChatLuna(throwingCtx), undefined)
+})
+
+test('bindEmbed prefers typed ctx.ai.embed and falls back to ctx.chatluna.embed verb', async () => {
+  const primaryLog = []
   const ai = {
     embed(address) {
-      fallbackLog.push(['embed', address])
+      primaryLog.push(['embed', address])
       return {
         async bind(options) {
-          fallbackLog.push(['bind', options])
+          primaryLog.push(['bind', options])
           return {
             async call(params) {
-              fallbackLog.push(['call', params])
+              primaryLog.push(['call', params])
               return { embeddings: [[3, 4]] }
             }
           }
@@ -94,23 +115,46 @@ test('bindEmbed prefers ctx.chatluna.embed and falls back to typed ctx.ai.embed'
       }
     }
   }
-  const fallback = bindEmbed(makeCtx({ chatluna: {}, ai }), '@embed')
-  assert.deepEqual(await fallback(['x', 'y']), [[3, 4]])
-  assert.deepEqual(fallbackLog, [
-    ['embed', '@embed'],
+  const primary = bindEmbed(makeCtx({ ai }), 'default-model')
+  assert.deepEqual(await primary(['a'], ' override-model '), [[3, 4]])
+  assert.deepEqual(primaryLog, [
+    ['embed', 'override-model'],
     ['bind', { timeout: { total: 30_000 } }],
-    ['call', { values: ['x', 'y'] }]
+    ['call', { values: ['a'] }]
   ])
 
-  const missingChatluna = bindEmbed(makeCtx({ ai }), 'm1')
-  assert.deepEqual(await missingChatluna(['z']), [[3, 4]])
+  const verbCalls = []
+  const verbCtx = makeCtx({
+    chatluna: {
+      async embed(values, options) {
+        verbCalls.push({ values, options })
+        return { embeddings: [[1, 2]] }
+      }
+    }
+  })
+  const verbFallback = bindEmbed(verbCtx, '@embed')
+  assert.deepEqual(await verbFallback(['x', 'y']), [[1, 2]])
+  assert.deepEqual(verbCalls, [{ values: ['x', 'y'], options: { model: '@embed' } }])
+
+  const verbOnly = bindEmbed(
+    makeCtx({
+      chatluna: {
+        async embed(values, options) {
+          verbCalls.push({ values, options })
+          return { embeddings: [[5, 6]] }
+        }
+      }
+    }),
+    'm1'
+  )
+  assert.deepEqual(await verbOnly(['z']), [[5, 6]])
 
   await assert.rejects(
     bindEmbed(makeCtx({}), '@embed')(['x']),
     /chatluna embed service unavailable/
   )
   await assert.rejects(
-    bindEmbed(makeCtx({ chatluna: {} }), '@embed')(['x']),
+    bindEmbed(makeCtx({ chatluna: { rerank() {} } }), '@embed')(['x']),
     /chatluna embed verb unavailable/
   )
   const invalidAi = {
@@ -126,37 +170,18 @@ test('bindEmbed prefers ctx.chatluna.embed and falls back to typed ctx.ai.embed'
   )
 })
 
-test('bindRerank prefers ctx.chatluna.rerank and falls back to typed ctx.ai.rerank', async () => {
+test('bindRerank prefers typed ctx.ai.rerank and falls back to ctx.chatluna.rerank verb', async () => {
   const acceptSignal = new AbortController().signal
-  const primaryCalls = []
-  const primary = bindRerank(
-    makeCtx({
-      chatluna: {
-        async rerank(query, docs, options) {
-          primaryCalls.push({ query, docs, options })
-          return { scores: docs.map(() => 1) }
-        }
-      }
-    })
-  )
-  assert.deepEqual(
-    await primary('q', ['a', 'b'], { model: 'm', topN: 2, signal: acceptSignal }),
-    { scores: [1, 1] }
-  )
-  assert.deepEqual(primaryCalls, [
-    { query: 'q', docs: ['a', 'b'], options: { model: 'm', topN: 2, signal: acceptSignal } }
-  ])
-
-  const fallbackLog = []
+  const primaryLog = []
   const ai = {
     rerank(address) {
-      fallbackLog.push(['rerank', address])
+      primaryLog.push(['rerank', address])
       return {
         async bind(options) {
-          fallbackLog.push(['bind', options])
+          primaryLog.push(['bind', options])
           return {
             async call(params) {
-              fallbackLog.push(['call', params])
+              primaryLog.push(['call', params])
               return { scores: [0.5, 0.2] }
             }
           }
@@ -164,20 +189,39 @@ test('bindRerank prefers ctx.chatluna.rerank and falls back to typed ctx.ai.rera
       }
     }
   }
-  const fallback = bindRerank(makeCtx({ ai }))
+  const primary = bindRerank(makeCtx({ ai }))
   assert.deepEqual(
-    await fallback('q', ['a', 'b'], { model: 'r2', topN: 2, signal: acceptSignal }),
+    await primary('q', ['a', 'b'], { model: 'r2', topN: 2, signal: acceptSignal }),
     { scores: [0.5, 0.2] }
   )
-  assert.deepEqual(fallbackLog, [
+  assert.deepEqual(primaryLog, [
     ['rerank', 'r2'],
     ['bind', { signal: acceptSignal }],
     ['call', { query: 'q', documents: ['a', 'b'], topN: 2 }]
   ])
 
+  const verbCalls = []
+  const verbOnly = bindRerank(
+    makeCtx({
+      chatluna: {
+        async rerank(query, docs, options) {
+          verbCalls.push({ query, docs, options })
+          return { scores: docs.map(() => 1) }
+        }
+      }
+    })
+  )
+  assert.deepEqual(
+    await verbOnly('q', ['a', 'b'], { model: 'm', topN: 2, signal: acceptSignal }),
+    { scores: [1, 1] }
+  )
+  assert.deepEqual(verbCalls, [
+    { query: 'q', docs: ['a', 'b'], options: { model: 'm', topN: 2, signal: acceptSignal } }
+  ])
+
   await assert.rejects(
-    bindRerank(makeCtx({ chatluna: {} }))('q', ['a'], { model: '', topN: 1, signal: acceptSignal }),
-    (error) => error.name === 'NoModelError' && error.code === 'NO_MODEL'
+    bindRerank(makeCtx({ chatluna: { embed() {} } }))('q', ['a'], { model: '', topN: 1, signal: acceptSignal }),
+    (error) => error.name === 'NoModelError' && error.code === 'NO_MODEL' && /verb unavailable/u.test(error.message)
   )
   await assert.rejects(
     bindRerank(makeCtx({}))('q', ['a'], { model: '', topN: 1, signal: acceptSignal }),
@@ -185,42 +229,19 @@ test('bindRerank prefers ctx.chatluna.rerank and falls back to typed ctx.ai.rera
   )
 })
 
-test('bindListen prefers ctx.chatluna.listen and falls back to typed ctx.ai.listen with base64 audio', async () => {
+test('bindListen prefers typed ctx.ai.listen with base64 audio and falls back to ctx.chatluna.listen verb', async () => {
   const wav = new Uint8Array([1, 2, 3, 4])
-  const primaryCalls = []
-  const primary = bindListen(
-    makeCtx({
-      chatluna: {
-        async listen(buffer, options) {
-          primaryCalls.push({ buffer, options })
-          return { text: 'primary transcript' }
-        }
-      }
-    })
-  )
-  assert.deepEqual(
-    await primary({ bytes: wav, mimeType: 'audio/wav', fileName: 'a.wav', model: '' }),
-    { text: 'primary transcript', model: '@listen' }
-  )
-  assert.equal(Buffer.isBuffer(primaryCalls[0].buffer), true)
-  assert.deepEqual(primaryCalls[0].buffer, Buffer.from(wav))
-  assert.deepEqual(primaryCalls[0].options, {
-    mimeType: 'audio/wav',
-    model: '@listen',
-    timeout: { total: 120_000 }
-  })
-
-  const fallbackLog = []
+  const primaryLog = []
   const ai = {
     listen(address) {
-      fallbackLog.push(['listen', address])
+      primaryLog.push(['listen', address])
       return {
         async bind(options) {
-          fallbackLog.push(['bind', options])
+          primaryLog.push(['bind', options])
           return {
             async call(params) {
-              fallbackLog.push(['call', params])
-              return { text: 'fallback transcript' }
+              primaryLog.push(['call', params])
+              return { text: 'primary transcript' }
             }
           }
         }
@@ -228,18 +249,18 @@ test('bindListen prefers ctx.chatluna.listen and falls back to typed ctx.ai.list
     }
   }
   const controller = new AbortController()
-  const fallback = bindListen(makeCtx({ ai }))
+  const primary = bindListen(makeCtx({ ai }))
   assert.deepEqual(
-    await fallback({
+    await primary({
       bytes: wav,
       mimeType: 'audio/wav',
       fileName: 'a.wav',
       model: ' l1 ',
       signal: controller.signal
     }),
-    { text: 'fallback transcript', model: 'l1' }
+    { text: 'primary transcript', model: 'l1' }
   )
-  assert.deepEqual(fallbackLog, [
+  assert.deepEqual(primaryLog, [
     ['listen', 'l1'],
     ['bind', { signal: controller.signal, timeout: { total: 120_000 } }],
     [
@@ -254,17 +275,40 @@ test('bindListen prefers ctx.chatluna.listen and falls back to typed ctx.ai.list
     ]
   ])
 
+  const verbCalls = []
+  const verbOnly = bindListen(
+    makeCtx({
+      chatluna: {
+        async listen(buffer, options) {
+          verbCalls.push({ buffer, options })
+          return { text: 'verb transcript' }
+        }
+      }
+    })
+  )
+  assert.deepEqual(
+    await verbOnly({ bytes: wav, mimeType: 'audio/wav', fileName: 'a.wav', model: '' }),
+    { text: 'verb transcript', model: '@listen' }
+  )
+  assert.equal(Buffer.isBuffer(verbCalls[0].buffer), true)
+  assert.deepEqual(verbCalls[0].buffer, Buffer.from(wav))
+  assert.deepEqual(verbCalls[0].options, {
+    mimeType: 'audio/wav',
+    model: '@listen',
+    timeout: { total: 120_000 }
+  })
+
   await assert.rejects(
     bindListen(makeCtx({}))({ bytes: wav, mimeType: 'audio/wav', fileName: 'a.wav', model: '' }),
     /chatluna listen service unavailable/
   )
   await assert.rejects(
-    bindListen(makeCtx({ chatluna: {} }))({ bytes: wav, mimeType: 'audio/wav', fileName: 'a.wav', model: '' }),
+    bindListen(makeCtx({ chatluna: { chat() {} } }))({ bytes: wav, mimeType: 'audio/wav', fileName: 'a.wav', model: '' }),
     /chatluna listen verb unavailable/
   )
 })
 
-test('bindVision prefers ctx.chatluna.chat and falls back to typed ctx.ai.chat when chatluna is missing', async () => {
+test('bindVision prefers typed ctx.ai.chat and falls back to ctx.chatluna.chat verb', async () => {
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
   const req = {
     bytes: png,
@@ -273,32 +317,16 @@ test('bindVision prefers ctx.chatluna.chat and falls back to typed ctx.ai.chat w
     model: '',
     prompt: 'describe'
   }
-  const primaryCalls = []
-  const primary = bindVision(
-    makeCtx({
-      chatluna: {
-        chat(options) {
-          primaryCalls.push(options)
-          return { text: 'primary vision' }
-        }
-      }
-    })
-  )
-  assert.deepEqual(await primary(req), { text: 'primary vision', model: '@vision' })
-  assert.equal(primaryCalls[0].model, '@vision')
-  assert.equal(primaryCalls[0].timeout.total, 45_000)
-  assert.equal(primaryCalls[0].cache, false)
-
-  const fallbackLog = []
+  const primaryLog = []
   const ai = {
     chat(address) {
-      fallbackLog.push(['chat', address])
+      primaryLog.push(['chat', address])
       return {
         async bind(options) {
-          fallbackLog.push(['bind', options])
+          primaryLog.push(['bind', options])
           return {
             call(params) {
-              fallbackLog.push(['call', params])
+              primaryLog.push(['call', params])
               return (async function* () {
                 yield { type: 'block-end', block: { type: 'text', text: 'fallback vision' } }
               })()
@@ -308,18 +336,38 @@ test('bindVision prefers ctx.chatluna.chat and falls back to typed ctx.ai.chat w
       }
     }
   }
-  const fallback = bindVision(makeCtx({ ai }))
-  assert.deepEqual(await fallback(req), { text: 'fallback vision', model: '@vision' })
-  assert.equal(fallbackLog[0][0], 'chat')
-  assert.equal(fallbackLog[0][1], '@vision')
-  assert.deepEqual(fallbackLog[1], ['bind', { timeout: { total: 45_000 } }])
-  assert.equal(fallbackLog[2][0], 'call')
-  assert.equal(fallbackLog[2][1].messages[0].content[0].text, 'describe')
+  const primary = bindVision(makeCtx({ ai }))
+  assert.deepEqual(await primary(req), { text: 'fallback vision', model: '@vision' })
+  assert.equal(primaryLog[0][0], 'chat')
+  assert.equal(primaryLog[0][1], '@vision')
+  assert.deepEqual(primaryLog[1], ['bind', { timeout: { total: 45_000 } }])
+  assert.equal(primaryLog[2][0], 'call')
+  assert.equal(primaryLog[2][1].messages[0].content[0].text, 'describe')
   assert.equal(
-    fallbackLog[2][1].messages[0].content[1].data.data,
+    primaryLog[2][1].messages[0].content[1].data.data,
     Buffer.from(png).toString('base64')
   )
 
+  const verbCalls = []
+  const verbOnly = bindVision(
+    makeCtx({
+      chatluna: {
+        chat(options) {
+          verbCalls.push(options)
+          return { text: 'verb vision' }
+        }
+      }
+    })
+  )
+  assert.deepEqual(await verbOnly(req), { text: 'verb vision', model: '@vision' })
+  assert.equal(verbCalls[0].model, '@vision')
+  assert.equal(verbCalls[0].timeout.total, 45_000)
+  assert.equal(verbCalls[0].cache, false)
+
+  await assert.rejects(
+    bindVision(makeCtx({ chatluna: { embed() {} } }))(req),
+    /chatluna vision model unavailable/
+  )
   await assert.rejects(
     bindVision(makeCtx({}))(req),
     /chatluna vision service unavailable/
@@ -409,7 +457,7 @@ test('bindVector resolves typed VectorService capabilities and preserves method 
       return backend.compact(ns)
     }
   }
-  const vector = bindVector(makeCtx({ vector: service }))
+  const vector = bindVector(makeCtx({ 'chatluna:vector': service }))
   assert.equal(vector.name, 'typed-store')
   assert.equal(vector.supportsNativeFulltext, true)
   assert.equal(vector.supportsNativeStats, true)
@@ -427,7 +475,7 @@ test('bindVector resolves typed VectorService capabilities and preserves method 
 
   const bare = bindVector(
     makeCtx({
-      vector: {
+      'chatluna:vector': {
         backend: { name: 'bare', upsert() {}, search() {}, remove() {}, clear() {}, dispose() {} },
         upsert() {},
         async search() {

@@ -3,7 +3,7 @@
  * Pure types/constants: no runtime dependencies so tests can import this directly.
  */
 
-import type {} from '@cordisjs/plugin-database'
+import type {} from '@cordisjs/database'
 import type { VectorHit, VectorItem, VectorSearchOptions } from '@chatluna/vector'
 
 export interface KbFolderSummary {
@@ -1281,13 +1281,7 @@ export interface KbSearchQueryInput {
   tags?: readonly string[] | string
 }
 
-declare module 'cordis' {
-  interface Events {
-    ready(): void
-  }
-}
-
-declare module '@cordisjs/plugin-database' {
+declare module '@cordisjs/database' {
   interface Tables {
     kb_documents: KbDocumentRow
     kb_chunks: KbChunkRow
